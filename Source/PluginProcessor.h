@@ -82,6 +82,9 @@ public:
     std::atomic<float> uiPhase { 0.f };          // LFO phase at the end of the last block
     std::atomic<double> uiPhaseTimeMs { 0.0 };   // when it was published (for the editor to extrapolate)
     std::atomic<unsigned> blockCounter { 0 };    // bumps every block: tells the editor audio is flowing
+    // True while the DAW is stopped and the graph keeps what it showed during playback: nothing on it is being recorded,
+    // and the playhead line stays where it stopped. Only the display: the audio is processed the same either way.
+    std::atomic<bool> scopeFrozen { false };
 
     // Input signal min/max per LFO-phase bin (audio thread writes, UI reads).
     // One LFO cycle is split into waveBins slots, so the display lines up with the curve.
@@ -159,6 +162,16 @@ private:
     void timerCallback() override { refreshParameterNames(); }
     int namedState = 0; // the link settings the DAW was last told about; 0 = nothing linked
     void syncTable(int slot);
+    // audio thread: which graph was recorded during the last playback (0 = single, 1 = multiband); -1 = none, because
+    // the DAW hasn't played, or it played with the window closed. That graph is held while the DAW is stopped.
+    int scopeRun = -1;
+    bool scopeHold = false;
+    // A held recording belongs to the rate and offset it was made with: after a change, Auto Curve must not use it
+    void checkHeldSidechain(int slot, double cycle, float offset)
+    {
+        if (std::fabs(cycle - scKeyCycle[slot]) > 0.005 * cycle || offset != scKeyOffset[slot])
+            scFresh[(size_t) slot].store(0, std::memory_order_relaxed);
+    }
     double scKeyCycle[4] = {};   // audio thread: the cycle length and offset the sidechain slices were recorded with
     float scKeyOffset[4] = {};
     int scSlices[4] = {};        // audio thread: slices recorded in a row (like scFresh, but counting on past one cycle)

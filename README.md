@@ -28,7 +28,7 @@ A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhyth
 - **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger. Plus Depth, Smooth and Offset.
 - **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave) or **Dynamic EQ** (zero latency), with a live spectrum behind the splits.
 - **Auto Curve:** turns your sidechain kick into an editable curve.
-- **Visual feedback:** input and output waveforms on the curve, the sidechain kick with clashes hatched, a click-risk meter and IN / OUT peak meters.
+- **Visual feedback:** input and output waveforms on the curve, the sidechain kick with clashes hatched, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
 
 ## Install

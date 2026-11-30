@@ -1342,6 +1342,18 @@ static void testCurveFromKick()
         KickRig k;
         k.r.p.editorOpen.store(true);
         k.play(beat * 3.0);
+        k.r.host.playing = false;
+        k.play(beat * 3.0, 0.f);
+        const bool kept = status(k.r.p, 0) == Status::ok;
+        k.r.param("division", 4.f);
+        k.play(0.05, 0.f);
+        const bool notAtNewRate = status(k.r.p, 0) == Status::notReady;
+        check(kept && notAtNewRate, "stopped: Auto Curve still reads the last cycle, but not after a rate change");
+    }
+    {
+        KickRig k;
+        k.r.p.editorOpen.store(true);
+        k.play(beat * 3.0);
         k.r.param("division", 4.f); // half-length cycles: what was recorded no longer matches
         k.play(0.05);
         const bool stale = status(k.r.p, 0) == Status::notReady;
@@ -1660,6 +1672,84 @@ static void testTypedDivisions()
     check(P::parseDivisionText("banana") == -1 && P::parseDivisionText("") == -1, "typed rates: nonsense is rejected");
 }
 
+// ---------------------------------------------------------------------------------------------
+// With the DAW stopped, the graph keeps what it showed during playback. The audio must not know.
+// ---------------------------------------------------------------------------------------------
+static void testScopeFreeze()
+{
+    section("11f. Graph held while the DAW is stopped");
+    const Sig tone = [] { Sig s(48000); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.5f * (float) std::sin(0.05 * (double) i); return s; }();
+    const Stereo loud { tone, tone }, quiet { Sig(48000), Sig(48000) };
+
+    for (int kind = 0; kind < 4; ++kind) // single synced, single Hz, multiband crossover, multiband Dynamic EQ
+    {
+        const char* name = kind == 0 ? "single, synced" : kind == 1 ? "single, Hz mode" : kind == 2 ? "multiband crossover" : "multiband Dynamic EQ";
+        auto setup = [kind](Rig& r) {
+            r.allCurves(triangleCurve());
+            if (kind == 1) r.param("mode", 1.f);
+            if (kind >= 2) { r.param("mb", 1.f); r.param("mbEngine", kind == 3 ? 1.f : 0.f); }
+        };
+        auto picture = [kind](FreeLfoProcessor& p) {
+            std::vector<float> v;
+            for (int i = 0; i < FreeLfoProcessor::waveBins; ++i)
+            {
+                if (kind < 2) { v.push_back(p.waveMin[(size_t) i].load()); v.push_back(p.waveMax[(size_t) i].load()); }
+                else for (int b = 0; b < 3; ++b) { v.push_back(p.bwMin[(size_t) b][(size_t) i].load()); v.push_back(p.bwMax[(size_t) b][(size_t) i].load()); }
+            }
+            if (kind < 2) v.push_back(p.uiPhase.load()); else for (auto& ph : p.bandPhase) v.push_back(ph.load());
+            for (auto& n : p.wrapCount) v.push_back((float) n.load());
+            return v;
+        };
+
+        Rig open, closed;
+        setup(open); setup(closed);
+        open.p.editorOpen.store(true);
+        bool sameAudio = open.render(loud) == closed.render(loud);
+        const auto played = picture(open.p);
+        const bool liveBefore = ! open.p.scopeFrozen.load();
+        open.host.playing = closed.host.playing = false;
+        sameAudio = sameAudio && open.render(quiet) == closed.render(quiet) && open.render(loud) == closed.render(loud);
+        check(liveBefore && open.p.scopeFrozen.load() && picture(open.p) == played, fmt("%s: stopping keeps the graph and the playhead", name));
+        check(sameAudio, fmt("%s: the audio is identical to the window-closed audio, playing and stopped", name));
+
+        open.p.editorOpen.store(false); open.render(quiet);
+        open.p.editorOpen.store(true); open.render(quiet);
+        check(picture(open.p) == played, fmt("%s: closing and reopening the window while stopped keeps it", name));
+
+        open.host.playing = true; open.render(quiet);
+        check(! open.p.scopeFrozen.load() && picture(open.p) != played, fmt("%s: playing again updates the graph", name));
+    }
+
+    {
+        Rig r; r.allCurves(triangleCurve()); r.p.editorOpen.store(true); r.host.playing = false;
+        r.render(loud);
+        const float heard = r.p.waveMax[10].load();
+        r.render(quiet);
+        check(! r.p.scopeFrozen.load() && heard > 0.4f && r.p.waveMax[10].load() == 0.f, "a DAW that never played: the graph stays live");
+    }
+    {
+        Rig r; r.allCurves(triangleCurve()); r.p.editorOpen.store(true);
+        r.render(loud);
+        r.p.editorOpen.store(false); r.render(loud);
+        r.host.playing = false; r.p.editorOpen.store(true); r.render(quiet);
+        check(! r.p.scopeFrozen.load(), "playback with the window closed: an older picture is not held");
+    }
+    {
+        Rig r; r.allCurves(triangleCurve()); r.p.editorOpen.store(true);
+        r.render(loud);
+        r.host.playing = false; r.param("mb", 1.f); r.render(loud);
+        const bool otherLive = ! r.p.scopeFrozen.load();
+        r.param("mb", 0.f); r.render(quiet);
+        check(otherLive && r.p.scopeFrozen.load(), "changing tabs while stopped: only the graph that was recorded is held");
+    }
+    {
+        Rig r;
+        check(r.p.getLatencySamples() == 0, "no latency reported to the DAW");
+        r.param("mb", 1.f); r.render(quiet);
+        check(r.p.getLatencySamples() == 0, "no latency reported to the DAW in Multiband");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1689,6 +1779,7 @@ int main()
     testDamagedProjects();
     testPointLimitState();
     testCurveFromKick();
+    testScopeFreeze();
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

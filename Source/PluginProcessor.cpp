@@ -588,6 +588,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
     if (!structureInit) { applied = live; structureInit = true; }
 
+    if (host.playing) scopeRun = editorOpen.load(std::memory_order_relaxed) ? (live.multiband ? 1 : 0) : -1;
+
     const double ppqPerSample = host.bpm / 60.0 / sr;
     const int fadeN = juce::jmax(8, (int) (fadeMs * 0.001 * sr));
     const float* scAt[2] = { nullptr, nullptr };
@@ -618,6 +620,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         HostInfo h = host;
         h.ppq = host.ppq + (double) pos * ppqPerSample;
         for (int c = 0; c < scChannels; ++c) scAt[c] = scData[c] + pos;
+
+        scopeHold = ! host.playing && scopeRun == (applied.multiband ? 1 : 0);
 
         if (applied.multiband && applied.dynEq) processMultiband<true>(view, h, scAt, scChannels);
         else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels);
@@ -684,6 +688,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     uiPhaseTimeMs.store(juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
+    scopeFrozen.store(scopeHold, std::memory_order_release);
     blockCounter.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -750,7 +755,12 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
     auto fract = [](double v) { return v - std::floor(v); };
     double p = useHost ? fract(ppq / beats + offset) : fract(freePhase + offset);
     const double inc = useHost ? ppqPerSample / beats : freeInc;
-    const bool analyse = editorOpen.load(std::memory_order_relaxed); // waveform display only matters while the UI is open
+    const bool analyse = ! scopeHold && editorOpen.load(std::memory_order_relaxed); // waveform display only matters while the UI is open
+    if (scopeHold)
+    {
+        checkHeldSidechain(0, cycleSeconds.load(std::memory_order_relaxed), (float) offset);
+        lastWaveBin = -1; endLo = 1e9f; endHi = -1e9f; // playback picks up elsewhere: that jump isn't the end of a cycle
+    }
 
     constexpr int chunk = 1024; // stack scratch, so no allocation on the audio thread
     float gain[chunk];
@@ -868,7 +878,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
     expectedPpqValid = useHost;
     expectedPpq = ppq + numSamples * ppqPerSample;
 
-    uiPhase.store((float) p, std::memory_order_relaxed);
+    if (! scopeHold) uiPhase.store((float) p, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -888,7 +898,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const bool linkDepth = pLinkDepth->load() > 0.5f, linkSmooth = pLinkSmooth->load() > 0.5f, linkOffset = pLinkOffset->load() > 0.5f;
     const bool soloOn[3] = { pSoloBand[0]->load() > 0.5f, three && pSoloBand[1]->load() > 0.5f, pSoloBand[2]->load() > 0.5f };
     const bool anySolo = soloOn[0] || soloOn[1] || soloOn[2]; // soloed bands play, the others are muted
-    const bool analyse = editorOpen.load(std::memory_order_relaxed);
+    const bool analyse = ! scopeHold && editorOpen.load(std::memory_order_relaxed);
     const double bpm = h.bpm, ppq = h.ppq;
 
     // Crossover: the structure is fixed (see processBlock); the split frequencies glide toward the knobs
@@ -964,6 +974,11 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         if (!laneSigValid[b]) laneSigValid[b] = true;
         else if (!(cur == laneSig[b]) || (useHost && relocated)) L.declick = declickLen;
         laneSig[b] = cur;
+        if (scopeHold)
+        {
+            checkHeldSidechain(b + 1, bandCycleSeconds[(size_t) b].load(std::memory_order_relaxed), cur.offset);
+            bandLastBin[b] = -1; bandEndLo[b] = 1e9f; bandEndHi[b] = -1e9f;
+        }
     }
 
     float gateTarget[3];
@@ -1082,7 +1097,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     {
         laneDeclick[b] = lane[b].declick;
         bandFreePhase[b] = fract(bandFreePhase[b] + n * lane[b].freeInc);
-        bandPhase[(size_t) b].store((float) lane[b].p, std::memory_order_relaxed);
+        if (! scopeHold) bandPhase[(size_t) b].store((float) lane[b].p, std::memory_order_relaxed);
     }
     expectedPpqValid = anyHost;
     expectedPpq = ppq + n * ppqPerSample;

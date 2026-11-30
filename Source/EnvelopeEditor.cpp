@@ -610,8 +610,9 @@ size_t EnvelopeEditor::computeKey() const
 // extrapolate from it for smooth motion between blocks.
 float EnvelopeEditor::predictedPhase() const
 {
-    const double elapsedMs = juce::jlimit(0.0, 60.0, juce::Time::getMillisecondCounterHiRes()
-                                                         - proc.uiPhaseTimeMs.load(std::memory_order_relaxed));
+    const double elapsedMs = proc.scopeFrozen.load(std::memory_order_acquire) ? 0.0
+                             : juce::jlimit(0.0, 60.0, juce::Time::getMillisecondCounterHiRes()
+                                                           - proc.uiPhaseTimeMs.load(std::memory_order_relaxed));
     const double cycle = juce::jmax(1e-3, cycleSecs());
     double ph = (slot == 0 ? proc.uiPhase.load(std::memory_order_relaxed) : proc.bandPhase[(size_t) slot - 1].load(std::memory_order_relaxed)) + elapsedMs * 0.001 / cycle;
     return (float) (ph - std::floor(ph));
@@ -635,12 +636,16 @@ void EnvelopeEditor::animate()
                 if (v != seenVersion[other]) { ghost[other - 1] = proc.getEnvelope(other); seenVersion[other] = v; }
             }
 
-    // Idle = no repaint: only redraw when audio is flowing or something changed.
+    // Idle = no repaint: only redraw when audio is flowing or something changed. A held graph (DAW stopped) doesn't
+    // move; it is drawn once more as it freezes or lets go.
+    const bool frozen = proc.scopeFrozen.load(std::memory_order_acquire);
+    const bool frozenChanged = frozen != lastFrozen;
+    lastFrozen = frozen;
     const unsigned blk = proc.blockCounter.load(std::memory_order_relaxed);
-    const bool audioMoving = blk != lastBlock || (now - proc.uiPhaseTimeMs.load(std::memory_order_relaxed)) < 60.0;
+    const bool audioMoving = ! frozen && (blk != lastBlock || (now - proc.uiPhaseTimeMs.load(std::memory_order_relaxed)) < 60.0);
     lastBlock = blk;
     const bool noteExpired = noteDrawn && !isShowingNote(); // one more repaint to take the note away
-    if (noteExpired || audioMoving || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
+    if (noteExpired || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
 }
 
 void EnvelopeEditor::paint(juce::Graphics& g)

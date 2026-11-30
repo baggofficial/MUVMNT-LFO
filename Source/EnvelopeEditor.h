@@ -124,6 +124,7 @@ private:
     double noteUntil = 0.0;   // the note is on screen until this time
     bool noteDrawn = false;
     unsigned lastBlock = 0;
+    bool lastFrozen = false;
 };
 
 
