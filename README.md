@@ -1,8 +1,20 @@
 # MUVMNT LFO
 
+[![Latest release](https://img.shields.io/github/v/release/baggofficial/MUVMNT-LFO?include_prereleases&label=release&color=f2c94c)](https://github.com/baggofficial/MUVMNT-LFO/releases)
+[![Build status](https://img.shields.io/github/actions/workflow/status/baggofficial/MUVMNT-LFO/build.yml?branch=main&label=build)](https://github.com/baggofficial/MUVMNT-LFO/actions/workflows/build.yml)
+[![Platforms: Windows and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4c8eda)](#install)
+[![Format: VST3](https://img.shields.io/badge/format-VST3-8a63d2)](#install)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3da35d)](https://github.com/baggofficial/MUVMNT-LFO/blob/main/LICENSE)
+
 A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhythmic volume patterns. Draw a curve and the plugin ducks your sound along it, locked to your DAW's tempo. **Multiband mode** gives the lows, mids and highs their own curves.
 
-**[Download the beta](https://github.com/baggofficial/MUVMNT-LFO/releases)** for Windows or macOS · Made by [**BAGG**](#about-bagg)
+Made by [**BAGG**](#about-bagg)
+
+## Download
+
+### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.3-beta/MUVMNT-LFO-v0.1.3-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.3-beta/MUVMNT-LFO-v0.1.3-beta-macos-vst3.zip)
+
+Version 0.1.3 beta. Click your system to download the plugin, then follow [Install](#install). You don't need the green **Code** button or any "Source code" file. For other versions, open [Releases](https://github.com/baggofficial/MUVMNT-LFO/releases) and look under **Assets**.
 
 ![Full Band: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
 
@@ -37,14 +49,14 @@ A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhyth
 ## Install
 
 **Windows (VST3, 64-bit)**
-1. From [**Releases**](https://github.com/baggofficial/MUVMNT-LFO/releases), download the newest file ending in `windows-vst3.zip` and unzip it.
+1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.3-beta/MUVMNT-LFO-v0.1.3-beta-windows-vst3.zip) and unzip it.
 2. Copy the `MUVMNT LFO.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 3. Rescan plugins in your DAW.
 
 **macOS (VST3, macOS 11 or newer, Apple Silicon and Intel)**
 
 The Mac version passes the automated tests, but has only been **tried a bit by hand**: in FL Studio on an Apple Silicon Mac.
-1. From [**Releases**](https://github.com/baggofficial/MUVMNT-LFO/releases), download the newest file ending in `macos-vst3.zip` and unzip it.
+1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.3-beta/MUVMNT-LFO-v0.1.3-beta-macos-vst3.zip) and unzip it.
 2. Copy `MUVMNT LFO.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (in Finder: **Go > Go to Folder**).
 3. Apple has not notarised the build, so macOS is likely to block it. If you trust the download, remove the block in Terminal:
    ```bash
