@@ -5,6 +5,7 @@
 #include "../Source/PluginEditor.h"
 #include "../Source/LevelMeter.h"
 #include "../Source/Presets.h"
+#include "../Source/PresetMenu.h"
 #include "fake_host.h"
 #include <cstdio>
 
@@ -1878,6 +1879,132 @@ static bool handleSnapRegression()
     return ok;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The README's pictures (docs/images), at twice the size:  LfoSnap <output-dir> readme
+// The test sound is made up, but busy like a real bass: a low note, a middle part that changes pitch every 1/32 (so the
+// pitch colours change along the cycle) and some grit. It repeats exactly every beat, so the picture has no seam.
+// ---------------------------------------------------------------------------------------------
+static float readmeSound(double x) // x: position in the beat, 0..1
+{
+    const double twoPi = 2.0 * juce::MathConstants<double>::pi;
+    // eight parts per beat, each leaning to its own pitch: how strong the low note is, the middle part's swings per beat
+    // and strength, and the grit
+    struct Part { double low; int swings; double mid, grit; };
+    static const Part parts[8] = { { .20, 300, .17, .045 }, { .09, 760, .22, .040 }, { .13, 520, .20, .050 }, { .23, 168, .15, .040 },
+                                   { .26, 108, .13, .022 }, { .33, 50, .09, .006 }, { .31, 84, .11, .012 }, { .16, 420, .19, .055 } };
+    const double at = x * 8.0;
+    const int now = juce::jlimit(0, 7, (int) at), next = (now + 1) % 8;
+    const double into = at - now, blend = juce::jlimit(0.0, 1.0, (into - 0.88) / 0.12); // a short crossfade into the next part
+    auto voice = [&](const Part& q) {
+        return q.low * (std::sin(twoPi * 21.0 * x) + 0.22 * std::sin(twoPi * 42.0 * x + 1.1))
+               + q.mid * (0.75 + 0.25 * std::sin(twoPi * 16.0 * x)) * std::sin(twoPi * q.swings * x);
+    };
+    // grit: the same "random" numbers in every beat
+    const auto n = (unsigned) (x * 11000.0);
+    const unsigned h = (n * 2654435761u) ^ (n >> 3) * 40503u;
+    const double grit = ((double) ((h >> 8) & 1023u) / 511.5 - 1.0) * (parts[now].grit * (1.0 - blend) + parts[next].grit * blend);
+    return (float) (voice(parts[now]) * (1.0 - blend) + voice(parts[next]) * blend + grit);
+}
+
+static float readmeKick(double x)
+{
+    const double into = x * 60.0 / kTestBpm;
+    const double sweep = 48.0 * into + 100.0 * 0.025 * (1.0 - std::exp(-into / 0.025));
+    return (float) (0.86 * std::sin(2.0 * juce::MathConstants<double>::pi * sweep) * juce::jmin(1.0, into / 0.002) * std::exp(-into / 0.11));
+}
+
+struct ReadmeShot
+{
+    FreeLfoProcessor p;
+    FakeHost host;
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    bool sidechain;
+
+    explicit ReadmeShot(bool withKick) : sidechain(withKick)
+    {
+        if (withKick)
+        {
+            juce::AudioProcessor::BusesLayout layout;
+            layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+            layout.outputBuses = { juce::AudioChannelSet::stereo() };
+            p.setBusesLayout(layout);
+        }
+        p.setPlayHead(&host);
+        p.setRateAndBufferSizeDetails(48000.0, 256);
+        p.prepareToPlay(48000.0, 256);
+        ed.reset(p.createEditor());
+        ed->setSize(960, 610);
+    }
+    void block()
+    {
+        juce::AudioBuffer<float> buf(sidechain ? 4 : 2, 256);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 256; ++i)
+        {
+            const double at = host.ppq + i * host.bpm / 60.0 / 48000.0, x = at - std::floor(at);
+            const float v = readmeSound(x);
+            buf.setSample(0, i, v); buf.setSample(1, i, v);
+            if (sidechain) { const float k = readmeKick(x); buf.setSample(2, i, k); buf.setSample(3, i, k); }
+        }
+        p.processBlock(buf, midi);
+        host.ppq += 256 * host.bpm / 60.0 / 48000.0;
+    }
+    void settle(int ms)
+    {
+        for (int done = 0; done < ms; done += 33)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(33);
+            static_cast<FreeLfoEditor&>(*ed).animate();
+        }
+    }
+    // play for a while with the window alive (meters, spectrum), ending with the playhead three quarters along
+    void play()
+    {
+        settle(300);
+        for (int i = 0; i < 40; ++i) { for (int b = 0; b < 12; ++b) block(); settle(34); }
+        while (std::fabs((host.ppq - std::floor(host.ppq)) - 0.74) > 0.012) block();
+        settle(70);
+    }
+    juce::Image picture() { return ed->createComponentSnapshot(ed->getLocalBounds(), true, 2.0f); }
+};
+
+static void readmeShots(const juce::File& dir)
+{
+    {
+        ReadmeShot s(false);
+        s.play();
+        save(s.picture(), dir.getChildFile("single-dark.png"));
+        static_cast<FreeLfoEditor&>(*s.ed).setDarkMode(false, false);
+        s.play();
+        save(s.picture(), dir.getChildFile("single-light.png"));
+        static_cast<FreeLfoEditor&>(*s.ed).setDarkMode(true, false);
+    }
+    {
+        ReadmeShot s(false);
+        setParam(s.p, "mb", 1.f);
+        s.play();
+        save(s.picture(), dir.getChildFile("multiband-dark.png"));
+        for (int c = 0; c < s.ed->getNumChildComponents(); ++c)
+            if (auto* button = dynamic_cast<PresetButton*>(s.ed->getChildComponent(c)))
+            {
+                auto menu = PresetMenu::open(static_cast<FreeLfoEditor&>(*s.ed), *button, s.p, 1, nullptr, nullptr);
+                save(s.picture(), dir.getChildFile("presets-dark.png"));
+                break;
+            }
+        setParam(s.p, "mbEngine", 1.f);
+        s.play();
+        save(s.picture(), dir.getChildFile("multiband-dyneq-dark.png"));
+    }
+    for (const bool combined : { false, true })
+    {
+        ReadmeShot s(true);
+        setParam(s.p, "depth", 0.25f); // weak ducking: the sound still sits on the kick, so there is something to show
+        s.p.showCombined.store(combined);
+        s.play();
+        save(s.picture(), dir.getChildFile(combined ? "kick-output-dark.png" : "kick-overlap-dark.png"));
+    }
+}
+
 int main(int argc, char** argv)
 {
     bool kickButtonOk = true;
@@ -1885,6 +2012,7 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI init;
     const juce::File dir(argc > 1 ? argv[1] : ".");
     g_outDir = dir.getFullPathName();
+    if (argc > 2 && juce::String(argv[2]) == "readme") { readmeShots(dir); return 0; }
     constexpr double sr = 48000.0;
     constexpr int bs = 512;
 

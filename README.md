@@ -15,7 +15,7 @@ A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhyth
 
 ![A kick routed through the sidechain; the stretch where it competes with the bass is hatched](docs/images/kick-overlap-dark.png)
 
-![Kick + output: the two added together, with the cancellation warning on and red lines where the sum passes full scale](docs/images/kick-output-dark.png)
+![Kick + output: your sidechain kick and the output added together, with a red line where the sum passes full scale](docs/images/kick-output-dark.png)
 
 ![The Presets popup in Multiband: all-band presets on the left, shapes for the selected band on the right](docs/images/presets-dark.png)
 
@@ -305,7 +305,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
 | `LfoBench` | CPU per block, plus quick sanity checks | `build/LfoBench_artefacts/Release/LfoBench` |
-| `LfoSnap` | Renders the editor to PNGs and tests it with synthetic mouse events | `build/LfoSnap_artefacts/Release/LfoSnap <output-folder>` |
+| `LfoSnap` | Renders the editor to PNGs and tests it with synthetic mouse events. Add `readme` to make the README's screenshots instead, from a made-up test sound | `build/LfoSnap_artefacts/Release/LfoSnap <output-folder> [readme]` |
 
 The programs that need JUCE are built with `-DFREELFO_BENCH=ON`. On every push, GitHub Actions builds for Windows and macOS and runs `LfoAudioTest` (on macOS for Apple Silicon and, through Rosetta, Intel). Timing limits are relaxed there because shared machines are noisy.
 
