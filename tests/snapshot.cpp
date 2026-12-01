@@ -190,6 +190,55 @@ static bool rejoinHandleRegression()
     return ok;
 }
 
+// A handle too short to be seen comes back when the other one is double-clicked: on either side, and also beside a
+// neighbour so close that nothing fits in line.
+static bool hiddenHandleRegression()
+{
+    bool ok = true;
+    struct Case { const char* name; Envelope curve; bool clickOut; };
+    auto make = [](std::vector<EnvPoint> points) { Envelope e; e.points = std::move(points); return e; };
+    const Case cases[] = {
+        { "left handle shrunk onto the point", make({ { 0.f, 0.f }, { 0.5f, 0.8f, -0.004f, -0.004f, 0.15f, -0.02f }, { 1.f, 0.5f } }), true },
+        { "right handle shrunk onto the point", make({ { 0.f, 0.f }, { 0.5f, 0.8f, -0.15f, -0.1f, 0.003f, 0.f }, { 1.f, 0.5f } }), false },
+        { "left handle shrunk, point at 100%", make({ { 0.f, 0.f }, { 0.5f, 1.f, 0.f, -0.002f, 0.15f, -0.1f }, { 1.f, 0.5f } }), true },
+        { "no room: neighbour right beside it", make({ { 0.f, 0.f }, { 0.495f, 0.2f }, { 0.5f, 0.8f, -0.002f, -0.002f, 0.15f, 0.f }, { 1.f, 0.5f } }), true },
+    };
+    for (const auto& c : cases)
+    {
+        FreeLfoProcessor p;
+        p.setRateAndBufferSizeDetails(48000.0, 512);
+        p.prepareToPlay(48000.0, 512);
+        EnvelopeEditor ed(p, 0);
+        ed.setBounds(0, 0, 800, 400);
+        auto toScreen = [](float x, float y) { return juce::Point<float>(10.f + x * 780.f, 386.f - y * 376.f); };
+        p.setEnvelope(c.curve, 0);
+        p.apvts.getParameter("bezier")->setValueNotifyingHost(1.f);
+
+        const size_t i = c.curve.points.size() - 2;
+        auto length = [&](bool out) {
+            const auto e = p.getEnvelope(0);
+            const auto h = out ? e.outHandle(i) : e.inHandle(i);
+            return toScreen(h.first, h.second).getDistanceFrom(toScreen(e.points[i].x, e.points[i].y));
+        };
+        const bool startsHidden = length(! c.clickOut) < 10.f;
+        const auto before = p.getEnvelope(0).serialize();
+        const auto h = c.clickOut ? p.getEnvelope(0).outHandle(i) : p.getEnvelope(0).inHandle(i);
+        const auto at = toScreen(h.first, h.second);
+        MouseDriver m { ed };
+        m.down(at); m.up(at); m.down(at);
+        ed.mouseDoubleClick(m.make(at, false, juce::ModifierKeys::leftButtonModifier));
+        m.up(at);
+        const auto after = c.clickOut ? p.getEnvelope(0).outHandle(i) : p.getEnvelope(0).inHandle(i);
+        bool good = startsHidden && p.getEnvelope(0).points.size() == c.curve.points.size() && length(! c.clickOut) >= 10.f
+                    && std::fabs(after.first - h.first) < 1e-5f && std::fabs(after.second - h.second) < 1e-5f;
+        p.undo();
+        good = good && p.getEnvelope(0).serialize() == before;
+        std::printf("hidden handle comes back, %s: %s\n", c.name, good ? "ok" : "FAILED");
+        ok = ok && good;
+    }
+    return ok;
+}
+
 // Click empty space: points and handles hide. Click the curve: they come back.
 static juce::String g_outDir;
 static bool hideShowRegression()
@@ -1383,8 +1432,9 @@ static bool kickGlowRegression(const juce::File& dir)
     bool ok = true;
     auto check = [&](bool good, const char* what) { std::printf("  %-64s %s\n", what, good ? "ok" : "FAILED"); ok = ok && good; };
     std::printf("kick button glow:\n");
-    check(b.size() == 2 && b[0]->getBottom() <= b[1]->getY() && b[0]->getX() == b[1]->getX(), "Simple sits above Detailed");
-    if (b.size() != 2) return false;
+    check(b.size() == 3 && b[0]->getBottom() <= b[1]->getY() && b[1]->getBottom() <= b[2]->getY()
+          && b[0]->getX() == b[1]->getX() && b[1]->getX() == b[2]->getX(), "Simple, Detailed and Maximize, from the top");
+    if (b.size() != 3) return false;
     check(b[0]->glowAmount() == 0.f && b[1]->glowAmount() == 0.f, "both are quiet at rest");
     auto wait = [&](int ms) { juce::Thread::sleep(ms); ed.animate(); };
     auto shot = [&](const char* name) { save(ed.createComponentSnapshot({ 560, 400, 320, 100 }, true, 3.0f), dir.getChildFile(name)); };
@@ -1917,13 +1967,135 @@ int main(int argc, char** argv)
             }
             settle(*qe, 300);
             save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile(mbOn ? "overlap_multiband.png" : "overlap_single.png"));
+            if (! mbOn) // red where the two cancel: the same signals with the input polarity as it is, then reversed
+            {
+                auto play = [&](const juce::String& name) {
+                    for (int blk = 0; blk < 300; ++blk)
+                    {
+                        for (int i = 0; i < bs; ++i, ++tq)
+                        {
+                            const double sec = (double) tq / sr, inBeat = std::fmod(sec, 0.5);
+                            // 56 Hz fits a whole number of swings into each half-second beat, so every beat meets the kick the same way
+                            const float bass = 0.6f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 56.0 * sec);
+                            const float kickSig = (float) (std::sin(2.0 * juce::MathConstants<double>::pi * 60.0 * inBeat) * std::exp(-inBeat * 14.0) * 0.9);
+                            b4.setSample(0, i, bass); b4.setSample(1, i, bass); b4.setSample(2, i, kickSig); b4.setSample(3, i, kickSig);
+                        }
+                        q.processBlock(b4, midi);
+                    }
+                    settle(*qe, 300);
+                    save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile(name));
+                };
+                CancelMarkButton* marks = nullptr;
+                for (auto* child : qe->getChildren()) if (auto* m = dynamic_cast<CancelMarkButton*>(child)) marks = m;
+                play("cancel_off.png");
+                if (marks != nullptr) marks->triggerClick();
+                settle(*qe, 300);
+                std::printf("phase warning button switches the marking: %s\n", marks != nullptr && q.showCancel.load() ? "ok" : "FAILED");
+                play("cancel_normal.png");
+                setParam(q, "polarity", 1.f);
+                play("cancel_reversed.png");
+                setParam(q, "polarity", 0.f);
+                play("cancel_back.png");
+            }
+            if (mbOn) // the same moment with the whole kick shown, on the high band (which holds hardly any of it), in both themes
+            {
+                std::function<juce::Button*(juce::Component&)> find = [&](juce::Component& c) -> juce::Button* {
+                    for (auto* child : c.getChildren())
+                    {
+                        if (auto* btn = dynamic_cast<FullKickButton*>(child)) return btn;
+                        if (auto* inner = find(*child)) return inner;
+                    }
+                    return nullptr;
+                };
+                if (auto* btn = find(*qe))
+                {
+                    dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(2);
+                    settle(*qe, 300);
+                    save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("fullkick_off.png"));
+                    btn->triggerClick();
+                    settle(*qe, 300);
+                    save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("fullkick_on.png"));
+                    std::printf("whole kick button switches the view: %s\n", q.showFullKick.load() ? "ok" : "FAILED");
+                    btn->triggerClick();   // back as it was: the checks below work on the low band
+                    dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(0);
+                    settle(*qe, 300);
+                }
+                else std::printf("whole kick button: FAILED (not found)\n");
+            }
+            { // kick + output, and the curve hidden, in this tab
+                CombinedViewButton* combined = nullptr;
+                HideCurveButton* hide = nullptr;
+                for (auto* child : qe->getChildren())
+                {
+                    if (auto* c = dynamic_cast<CombinedViewButton*>(child)) combined = c;
+                    if (auto* c = dynamic_cast<HideCurveButton*>(child)) hide = c;
+                }
+                const juce::String tab = mbOn ? "multiband" : "single";
+                if (combined != nullptr && hide != nullptr)
+                {
+                    auto shot = [&](const juce::String& name) {
+                        settle(*qe, 300);
+                        save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile(name + "_" + tab + ".png"));
+                    };
+                    combined->triggerClick(); shot("combined");
+                    hide->triggerClick(); shot("combined_nocurve");
+                    const bool both = q.showCombined.load() && q.hideCurve.load();
+                    combined->triggerClick(); shot("nocurve");
+                    // clicks, drags and double-clicks on the graph must not change a hidden curve
+                    EnvelopeEditor* graph = nullptr;
+                    std::function<void(juce::Component&)> findGraph = [&](juce::Component& c) {
+                        for (auto* child : c.getChildren())
+                        {
+                            if (auto* g = dynamic_cast<EnvelopeEditor*>(child)) if ((g->getParentComponent() != qe.get()) == mbOn) graph = g;
+                            findGraph(*child);
+                        }
+                    };
+                    findGraph(*qe);
+                    bool untouched = graph != nullptr;
+                    if (graph != nullptr)
+                    {
+                        const int slot = graph->getSlot();
+                        const auto before = q.getEnvelope(slot).serialize();
+                        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+                        for (float fx : { 0.0f, 0.3f, 0.6f, 1.0f })
+                        {
+                            const auto plot = graph->plotBounds();
+                            const juce::Point<float> at(plot.getX() + fx * plot.getWidth(), plot.getCentreY());
+                            auto event = [&](juce::Point<float> pos, int clicks) {
+                                return juce::MouseEvent(source, pos, juce::ModifierKeys::leftButtonModifier, 0.f, 0.f, 0.f, 0.f, 0.f, graph, graph,
+                                                        juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), clicks, false);
+                            };
+                            graph->mouseDown(event(at, 1));
+                            graph->mouseDrag(event(at.translated(30.f, 40.f), 1));
+                            graph->mouseUp(event(at.translated(30.f, 40.f), 1));
+                            graph->mouseDoubleClick(event(at, 2));
+                        }
+                        untouched = q.getEnvelope(slot).serialize() == before;
+                    }
+                    hide->triggerClick(); settle(*qe, 300);
+                    const bool back = ! q.showCombined.load() && ! q.hideCurve.load();
+                    if (mbOn) // the fullest top bar there is: Dynamic EQ in the smallest window
+                    {
+                        setParam(q, "mbEngine", 1.f);
+                        qe->setSize(880, 500);
+                        settle(*qe, 400);
+                        save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("narrow_dyneq.png"));
+                        setParam(q, "mbEngine", 0.f);
+                        qe->setSize(960, 610);
+                        settle(*qe, 300);
+                    }
+                    std::printf("view buttons, %s: switch %s, hidden curve can't be edited %s\n", tab.toRawUTF8(),
+                                both && back ? "ok" : "FAILED", untouched ? "ok" : "FAILED");
+                }
+                else std::printf("view buttons, %s: FAILED (not found)\n", tab.toRawUTF8());
+            }
 
             // the Safe and Precise buttons: press each with a kick on the sidechain, at full depth, and look at the result
             {
                 auto* window = dynamic_cast<FreeLfoEditor*>(qe.get());
                 std::vector<KickButton*> chips;
                 for (auto* child : window->getChildren()) if (auto* b = dynamic_cast<KickButton*>(child)) chips.push_back(b);
-                bool clear = chips.size() == 2;
+                bool clear = chips.size() == 3;
                 for (auto* chip : chips) // one-off actions: never a button that stays switched on
                     clear = clear && ! chip->getClickingTogglesState() && ! chip->getToggleState();
                 for (const auto size : { juce::Point<int> { 880, 500 }, juce::Point<int> { 2000, 1300 }, juce::Point<int> { 960, 610 } })
@@ -1973,16 +2145,48 @@ int main(int argc, char** argv)
                 feed(300);
                 for (auto* chip : chips)
                 {
+                    if (chip->kind == KickButton::Kind::maximize)
+                    {
+                        std::printf("Maximize button, %s: %s %s\n", mbOn ? "multiband" : "single", mbOn ? "greyed out" : "available",
+                                    chip->isEnabled() != mbOn ? "ok" : "FAILED");
+                        kickButtonOk = kickButtonOk && chip->isEnabled() != mbOn;
+                        if (mbOn) continue;
+                    }
                     const auto beforeFit = q.getEnvelope(slot).serialize();
                     chip->onClick();
                     const bool made = q.getEnvelope(slot).serialize() != beforeFit && window->currentNote().isEmpty();
                     feed(300); // so the scope shows what the new curve does to the sound
                     settle(*qe, 300);
-                    const juce::String name = juce::String("kickfit_") + (mbOn ? "multiband_" : "single_") + (chip->precise ? "precise" : "safe") + ".png";
+                    const juce::String name = juce::String("kickfit_") + (mbOn ? "multiband_" : "single_") + (chip->kind == KickButton::Kind::detailed ? "precise" : chip->kind == KickButton::Kind::simple ? "safe" : "maximize") + ".png";
                     save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile(name));
-                    std::printf("%s button, %s: clear of other controls %s, makes a curve without a popup %s  (%d points)\n", chip->precise ? "Detailed" : "Simple",
+                    std::printf("%s button, %s: clear of other controls %s, makes a curve without a popup %s  (%d points)\n", chip->kind == KickButton::Kind::detailed ? "Detailed" : chip->kind == KickButton::Kind::simple ? "Simple" : "Maximize",
                                 mbOn ? "multiband" : "single", clear ? "ok" : "FAILED", made ? "ok" : "FAILED", (int) q.getEnvelope(slot).points.size());
                     kickButtonOk = kickButtonOk && clear && made;
+                }
+                if (! mbOn) // Maximize's two messages, in the narrowest window: they must be readable
+                {
+                    const auto before = q.getEnvelope(0);
+                    window->setSize(880, 500);
+                    settle(*qe, 300);
+                    const char* texts[] = { "Tip: your sound may fit the kick better with \xC3\x98 IN switched. Try it, play a few beats, press Maximize again.",
+                                            "Maximize can't shape this kick yet (long, or several hits). This is Detailed's method." };
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        std::function<void(juce::Component&)> note = [&](juce::Component& c) {
+                            for (auto* child : c.getChildren())
+                            {
+                                if (auto* graph = dynamic_cast<EnvelopeEditor*>(child))
+                                    if (graph->getParentComponent() == window) graph->showNote(juce::String::fromUTF8(texts[k]), 8000.0);
+                                note(*child);
+                            }
+                        };
+                        note(*window);
+                        settle(*qe, 200);
+                        save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 2.0f), dir.getChildFile("maximize_note" + juce::String(k) + ".png"));
+                    }
+                    window->setSize(960, 610);
+                    settle(*qe, 300);
+                    juce::ignoreUnused(before);
                 }
                 // when it cannot make a curve it still says why, or the button would seem dead; the next success clears that
                 setParam(q, "division", 3.f); setParam(q, "divL", 3.f); setParam(q, "divM", 3.f);   // a bar: four kicks
@@ -2142,7 +2346,7 @@ int main(int argc, char** argv)
         ed2.setBounds(0, 0, 400, 300);
         save(ed2.createComponentSnapshot(ed2.getLocalBounds(), true, 2.0f), dir.getChildFile("steep_end.png"));
     }
-    const bool a = handleNudgeRegression() && edgeHandleRegression(dir) && rejoinHandleRegression();
+    const bool a = handleNudgeRegression() && edgeHandleRegression(dir) && rejoinHandleRegression() && hiddenHandleRegression();
     const bool b = hideShowRegression();
     const bool c = newPointRegression();
     const bool d = endHandleRegression();

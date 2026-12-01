@@ -57,7 +57,7 @@ public:
 namespace kicktool
 {
     inline juce::Colour gold() { return theme::dark ? theme::amber : theme::amber.darker(0.35f); }
-    constexpr int buttonWidth = 78, buttonHeight = 21, buttonGap = 4;  // Simple above Detailed
+    constexpr int buttonWidth = 78, buttonHeight = 20, buttonGap = 3;  // Simple, Detailed, Maximize from the top
     constexpr double holdMs = 200.0, fadeMs = 1000.0;                  // the glow after a press: held, then fading out
 }
 
@@ -67,8 +67,8 @@ class KickHeading : public juce::Component, public juce::SettableTooltipClient
 public:
     KickHeading()
     {
-        setTooltip("Draws a new curve from the last cycle of your sidechain kick. Press Simple or Detailed while the song plays. "
-                   "Simple listens to the kick only; Detailed to the kick and your sound.");
+        setTooltip("Draws a new curve from the last cycle of your sidechain kick. "
+                   "Simple listens to the kick only; Detailed to the kick and your sound; Maximize to how the two add up.");
     }
     static juce::String title() { return "AUTO CURVE"; }
 
@@ -87,12 +87,17 @@ public:
 class KickButton : public juce::Button
 {
 public:
-    const bool precise;
+    enum class Kind { simple, detailed, maximize };
+    const Kind kind;
 
-    explicit KickButton(bool isPrecise) : juce::Button(isPrecise ? "precise curve from kick" : "safe curve from kick"), precise(isPrecise)
+    explicit KickButton(Kind which) : juce::Button(which == Kind::simple ? "safe curve from kick" : which == Kind::detailed ? "precise curve from kick"
+                                                                                                                      : "maximize curve from kick"),
+                                      kind(which)
     {
-        setTooltip(isPrecise ? "Detailed: more points. Uses your kick and your sound to keep more of your sound. Press while playing."
-                             : "Simple: a few points. Gives your kick plenty of room. Press while playing.");
+        setTooltip(which == Kind::detailed ? "Detailed: more points. Uses your kick and your sound to keep more of your sound."
+                   : which == Kind::simple ? "Simple: a few points. Gives your kick plenty of room."
+                                           : "Maximize (Full Band): opens as far as it can while your sound and kick added together stay "
+                                             "about as high as the louder one alone, without taking much off the kick. Listen to check.");
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
 
@@ -127,14 +132,22 @@ public:
 
         const auto font = fonts::semibold(11.f);
         constexpr float iconWidth = 13.f, space = 6.f;
-        const float widest = juce::GlyphArrangement::getStringWidth(font, "Detailed"); // so the two icons and names line up
+        const float widest = juce::GlyphArrangement::getStringWidth(font, "Maximize"); // so the icons and names line up
         const float left = std::floor(((float) getWidth() - (iconWidth + space + widest)) * 0.5f);
         const float top = (float) getHeight() * 0.5f - 4.5f + (down ? 0.75f : 0.f); // sinks a little when pressed
 
         auto at = [&](float x, float y) { return juce::Point<float>(left + x, top + y); }; // inside a 13 x 9 box
         juce::Path curve;
         std::vector<juce::Point<float>> points;
-        if (precise)
+        if (kind == Kind::maximize) // a curve that reaches right up to a ceiling line
+        {
+            points = { at(0.f, 9.f), at(13.f, 2.f) };
+            curve.startNewSubPath(points[0]);
+            curve.cubicTo(at(2.f, 2.f), at(5.f, 2.f), points[1]);
+            curve.startNewSubPath(at(0.f, -0.5f));
+            curve.lineTo(at(13.f, -0.5f));
+        }
+        else if (kind == Kind::detailed)
         {
             points = { at(0.f, 9.f), at(4.f, 3.f), at(7.5f, 5.5f), at(13.f, 0.f) };
             curve.startNewSubPath(points[0]);
@@ -154,7 +167,7 @@ public:
 
         g.setColour(theme::text.withAlpha(over || down ? 1.f : 0.9f));
         g.setFont(font);
-        g.drawText(precise ? "Detailed" : "Simple", juce::Rectangle<float>(left + iconWidth + space, down ? 0.75f : 0.f, widest + 4.f, (float) getHeight()),
+        g.drawText(kind == Kind::detailed ? "Detailed" : kind == Kind::simple ? "Simple" : "Maximize", juce::Rectangle<float>(left + iconWidth + space, down ? 0.75f : 0.f, widest + 4.f, (float) getHeight()),
                    juce::Justification::centredLeft, false);
     }
 
@@ -251,6 +264,99 @@ private:
 };
 
 // Curved arrow: undo (points left) or redo (points right). Greyed out when there is nothing to undo / redo.
+// The small switches that only change what the graph shows. One look: quiet at rest, and a lit
+// chip in `lit` when switched on. Each draws its own icon, centred.
+class ViewToggle : public juce::Button
+{
+public:
+    ViewToggle(const juce::String& name, const juce::String& tip) : juce::Button(name)
+    {
+        setClickingTogglesState(true);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        setTooltip(tip);
+    }
+    void paintButton(juce::Graphics& g, bool over, bool) override
+    {
+        const bool on = getToggleState();
+        const auto b = getLocalBounds().toFloat().reduced(0.5f);
+        const auto lit = litColour();
+        g.setColour(over ? theme::raised : theme::panel);
+        g.fillRoundedRectangle(b, theme::size::radius);
+        if (on)
+        {
+            g.setColour(lit.withAlpha(0.24f));
+            g.fillRoundedRectangle(b, theme::size::radius);
+        }
+        g.setColour(on ? lit : over ? theme::sub.withAlpha(0.7f) : theme::line.brighter(theme::dark ? 0.12f : 0.f));
+        g.drawRoundedRectangle(b, theme::size::radius, theme::size::border);
+        g.setColour(on ? (theme::dark ? lit.brighter(0.35f) : lit.darker(0.25f)) : theme::sub.withAlpha(over ? 0.95f : 0.7f));
+        paintIcon(g, b.getCentre(), on);
+    }
+
+private:
+    virtual juce::Colour litColour() const { return theme::amber; }
+    virtual void paintIcon(juce::Graphics&, juce::Point<float> centre, bool on) = 0; // the colour is already set
+};
+
+// Kick + output: a plus sign inside a circle ("add these together")
+class CombinedViewButton : public ViewToggle
+{
+public:
+    CombinedViewButton() : ViewToggle("kick plus output", "Kick + output: show your sidechain kick and the plugin's output added together, "
+                                                          "to spot where they cancel. Only changes the picture.") {}
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool) override
+    {
+        g.drawEllipse(c.x - 6.f, c.y - 6.f, 12.f, 12.f, 1.4f);
+        g.drawLine(c.x - 3.2f, c.y, c.x + 3.2f, c.y, 1.4f);
+        g.drawLine(c.x, c.y - 3.2f, c.x, c.y + 3.2f, 1.4f);
+    }
+};
+
+// The red cancellation marking: two waves going opposite ways, lit in the marking's red
+class CancelMarkButton : public ViewToggle
+{
+public:
+    CancelMarkButton() : ViewToggle("cancellation marking", "Phase warning: red hatching where your sidechain kick and the plugin's output "
+                                                            "cancel each other. Only changes the picture.") {}
+private:
+    juce::Colour litColour() const override { return theme::levelOver; }
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool) override
+    {
+        for (float way : { 1.f, -1.f })
+        {
+            juce::Path wave;
+            wave.startNewSubPath(c.x - 7.5f, c.y);
+            for (int i = 1; i <= 40; ++i)
+            {
+                const float t = (float) i / 40.f;
+                wave.lineTo(c.x - 7.5f + 15.f * t, c.y - way * 4.5f * std::sin(t * juce::MathConstants<float>::twoPi));
+            }
+            g.strokePath(wave, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
+};
+
+// Hide the curve: an eye, struck through while the curve is hidden
+class HideCurveButton : public ViewToggle
+{
+public:
+    HideCurveButton() : ViewToggle("hide curve", "Hide the curve to see the waveform clearly. It can't be edited while hidden, "
+                                                 "and keeps working on your sound.") {}
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool on) override
+    {
+        juce::Path eye;
+        eye.startNewSubPath(c.x - 8.f, c.y);
+        eye.quadraticTo(c.x, c.y - 9.f, c.x + 8.f, c.y);
+        eye.quadraticTo(c.x, c.y + 9.f, c.x - 8.f, c.y);
+        eye.closeSubPath();
+        g.strokePath(eye, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.fillEllipse(c.x - 2.2f, c.y - 2.2f, 4.4f, 4.4f);
+        if (on) g.drawLine(c.x - 6.f, c.y - 7.f, c.x + 6.f, c.y + 7.f, 1.6f);
+    }
+};
+
 class HistoryButton : public juce::Button
 {
 public:

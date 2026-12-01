@@ -9,6 +9,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/Spectrum.h"
 #include "fake_host.h"
+#include "../Source/Overlap.h"
 
 #include <algorithm>
 #include <array>
@@ -1389,6 +1390,13 @@ static void testCurveFromKick()
         k.r.p.editorOpen.store(true);
         k.play(beat * 4.0);
         const auto before = curves(k.r.p);
+        {   // the "whole kick" view: unfiltered in every band, while each band's own part stays filtered
+            auto loudest = [](const auto& mx) { float m = 0.f; for (auto& v : mx) m = std::max(m, v.load()); return m; };
+            const float whole = loudest(k.r.p.fullScMax[2]);
+            check(whole > 0.8f && loudest(k.r.p.fullScMax[0]) > 0.8f && loudest(k.r.p.bandScMax[2]) < 0.3f * whole,
+                  fmt("multiband %s: the whole kick is recorded unfiltered beside each band's part", engine > 0.5f ? "Dynamic EQ" : "Crossover"),
+                  fmt("whole %.2f, high band's part %.3f", whole, loudest(k.r.p.bandScMax[2])));
+        }
         const auto low = k.r.p.fitCurveToKick(1);
         const bool onlyLow = low.status == Status::ok && k.r.p.getEnvelope(0).serialize() + "|" == before.substr(0, k.r.p.getEnvelope(0).serialize().size() + 1)
                              && k.r.p.getEnvelope(1).evaluate(0.01f) < 0.05f;
@@ -1678,6 +1686,18 @@ static void testTypedDivisions()
 static void testScopeFreeze()
 {
     section("11f. Graph held while the DAW is stopped");
+    {
+        Rig a, b;
+        a.p.showFullKick.store(true);
+        juce::MemoryBlock saved;
+        a.p.getStateInformation(saved);
+        b.p.setStateInformation(saved.getData(), (int) saved.getSize());
+        const bool on = b.p.showFullKick.load();
+        a.p.showFullKick.store(false);
+        a.p.getStateInformation(saved);
+        b.p.setStateInformation(saved.getData(), (int) saved.getSize());
+        check(on && ! b.p.showFullKick.load(), "the whole-kick view is saved with the project");
+    }
     const Sig tone = [] { Sig s(48000); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.5f * (float) std::sin(0.05 * (double) i); return s; }();
     const Stereo loud { tone, tone }, quiet { Sig(48000), Sig(48000) };
 
@@ -1750,6 +1770,264 @@ static void testScopeFreeze()
     }
 }
 
+// The "kick + output" view: the finished output and the sidechain, added sample by sample, without touching the audio.
+static void testCombinedView()
+{
+    section("11g. Kick + output view");
+    struct Result { float peak; std::vector<float> audio; int red; };
+    auto run = [](int kind, float kickScale, float outDb, bool windowOpen, int blockSize, bool reversed = false, double kickHz = 200.0) {
+        Rig r;
+        juce::AudioProcessor::BusesLayout layout;
+        layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+        layout.outputBuses = { juce::AudioChannelSet::stereo() };
+        r.p.setBusesLayout(layout);
+        r.p.prepareToPlay(48000.0, 512);
+        r.allCurves(flatCurve(1.f));
+        if (kind > 0) { r.param("mb", 1.f); r.param("mbEngine", kind == 2 ? 1.f : 0.f); }
+        r.param("outGain", outDb);
+        r.param("polarity", reversed ? 1.f : 0.f);
+        r.p.editorOpen.store(windowOpen);
+        Result res { 0.f, {}, 0 };
+        juce::MidiBuffer midi;
+        for (long t = 0; t < 96000;)
+        {
+            juce::AudioBuffer<float> buf(4, blockSize);
+            for (int i = 0; i < blockSize; ++i, ++t)
+            {
+                const float x = 0.4f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 200.0 * (double) t / 48000.0); // on the low split
+                const float k = kickScale * 0.4f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * kickHz * (double) t / 48000.0);
+                buf.setSample(0, i, x); buf.setSample(1, i, x); buf.setSample(2, i, k); buf.setSample(3, i, k);
+            }
+            r.p.processBlock(buf, midi);
+            for (int i = 0; i < blockSize; ++i) res.audio.push_back(buf.getSample(0, i));
+            r.host.ppq += blockSize * r.host.bpm / 60.0 / 48000.0;
+        }
+        const int slot = kind > 0 ? 1 : 0;
+        for (int i = 0; i < FreeLfoProcessor::waveBins; ++i)
+            res.peak = std::max({ res.peak, std::fabs(r.p.mixMin[(size_t) slot][(size_t) i].load()), std::fabs(r.p.mixMax[(size_t) slot][(size_t) i].load()) });
+        {
+            float o[512], k[512], both[512];
+            for (int i = 0; i < 512; ++i)
+            {
+                o[i] = r.p.mixOutPower[(size_t) slot][(size_t) i].load(); k[i] = r.p.mixKickPower[(size_t) slot][(size_t) i].load();
+                both[i] = r.p.mixSumPower[(size_t) slot][(size_t) i].load();
+            }
+            bool marked[512];
+            overlap::markCancel(o, k, both, kind > 0 ? r.p.bandCycleSeconds[0].load() : r.p.cycleSeconds.load(), marked);
+            res.red = (int) std::count(marked, marked + 512, true);
+        }
+        return res;
+    };
+    const auto cancel = run(0, -1.f, 0.f, true, 512), add = run(0, 1.f, 0.f, true, 512);
+    check(cancel.peak < 1e-6f, "a kick exactly opposite to the output cancels to nothing", fmt("peak %.7f", cancel.peak));
+    check(std::fabs(add.peak - 0.8f) < 0.005f, "a kick in step with the output adds up", fmt("peak %.4f, expected 0.8", add.peak));
+    const auto trimmed = run(0, -1.f, -6.0206f, true, 512);
+    check(std::fabs(trimmed.peak - 0.2f) < 0.01f, "it uses the finished output (OUT gain included)", fmt("peak %.4f, expected 0.2", trimmed.peak));
+    const auto dyn = run(2, -1.f, 0.f, true, 512), cross = run(1, -1.f, 0.f, true, 512);
+    check(dyn.peak < 1e-6f, "multiband Dynamic EQ with open curves: the same cancellation", fmt("peak %.7f", dyn.peak));
+    check(cross.peak > 0.2f, "multiband Crossover: its phase shift shows up against the unfiltered kick", fmt("peak %.3f", cross.peak));
+    check(run(0, -1.f, 0.f, true, 20000).peak < 1.f, "a block larger than the host promised is handled");
+    for (int kind = 0; kind < 3; ++kind)
+        check(run(kind, 0.7f, 0.f, true, 512).audio == run(kind, 0.7f, 0.f, false, 512).audio,
+              fmt("%s: recording it leaves the audio bit for bit the same", kind == 0 ? "single" : kind == 1 ? "multiband crossover" : "multiband Dynamic EQ"));
+    {   // the red marker, out of 512 slices
+        auto red = [&](const char* what, int got, bool all) {
+            check(all ? got == 512 : got == 0, fmt("red marker: %s", what), fmt("%d of 512 slices", got));
+        };
+        red("opposite signals are marked everywhere", cancel.red, true);
+        red("signals in step are not", add.red, false);
+        red("reversing the input polarity clears it", run(0, -1.f, 0.f, true, 512, true).red, false);
+        red("reversing the polarity of signals in step makes them cancel", run(0, 1.f, 0.f, true, 512, true).red, true);
+        red("different frequencies are not marked", run(0, 1.f, 0.f, true, 512, false, 600.0).red, false);
+        red("a kick too quiet to take much away is not marked", run(0, -0.1f, 0.f, true, 512).red, false);
+        red("a partly opposite kick at half the level is marked", run(0, -0.5f, 0.f, true, 512).red, true);
+        red("no kick signal, no mark", run(0, 0.f, 0.f, true, 512).red, false);
+        red("multiband Dynamic EQ, opposite", dyn.red, true);
+        red("multiband Dynamic EQ, in step", run(2, 1.f, 0.f, true, 512).red, false);
+    }
+    {
+        Rig a, b;
+        check(! a.p.showCancel.load(), "the red phase warning is off until asked for");
+        a.p.showCombined.store(true);
+        a.p.showCancel.store(true);
+        juce::MemoryBlock saved;
+        a.p.getStateInformation(saved);
+        b.p.setStateInformation(saved.getData(), (int) saved.getSize());
+        check(b.p.showCombined.load() && ! b.p.hideCurve.load(), "the kick + output view is saved with the project");
+        check(b.p.showCancel.load(), "the phase warning is saved with the project");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// "Maximize" (Full Band): the curve is judged on what comes out of the plugin, added to the kick.
+// ---------------------------------------------------------------------------------------------
+namespace detailedFit
+{
+    struct Case { const char* name; double bassHz; float bassLevel, kickLevel, tau; bool reversed, pluck, locked; };
+    struct Score
+    {
+        bool ok = false, tip = false, wholeCycle = false; int points = 0; double over = 0, kept = 0, weakened = 0, open25 = 0; std::string curve;
+        std::vector<float> data; // the newest cycle's headroom recording
+    };
+    static Score run(const Case& c, kickfit::Style style, float depth = 1.f)
+    {
+        Rig r;
+        juce::AudioProcessor::BusesLayout layout;
+        layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+        layout.outputBuses = { juce::AudioChannelSet::stereo() };
+        r.p.setBusesLayout(layout);
+        r.p.prepareToPlay(48000.0, 512);
+        r.allCurves(flatCurve(1.f));
+        r.param("depth", depth);
+        r.param("polarity", c.reversed ? 1.f : 0.f);
+        r.p.editorOpen.store(true);
+        const double beat = 60.0 / kTestBpm, twoPi = 2.0 * juce::MathConstants<double>::pi;
+        std::vector<float> in, out, kick;
+        long t = 0;
+        auto play = [&](double beats) {
+            for (long end = t + (long) (beats * beat * 48000.0); t < end;)
+            {
+                juce::AudioBuffer<float> buf(4, 256);
+                juce::MidiBuffer midi;
+                std::array<float, 256> dry {}, k {};
+                for (int i = 0; i < 256; ++i, ++t)
+                {
+                    const double sec = (double) t / 48000.0, into = std::fmod(sec, beat);
+                    const double sweep = 48.0 * into + 100.0 * 0.025 * (1.0 - std::exp(-into / 0.025)); // 148 Hz falling to 48 Hz
+                    const double env = std::min(1.0, into / 0.002) * (into < 0.04 ? 1.0 : std::exp(-(into - 0.04) / c.tau));
+                    k[(size_t) i] = c.kickLevel * (float) (std::sin(twoPi * sweep) * env);
+                    const double bassTime = c.locked ? into : sec;
+                    double bass = std::sin(twoPi * c.bassHz * bassTime) + 0.0;
+                    if (c.pluck) bass *= std::exp(-std::fmod(into, beat / 4.0) / 0.07);
+                    dry[(size_t) i] = c.bassLevel * (float) bass;
+                    buf.setSample(0, i, dry[(size_t) i]); buf.setSample(1, i, dry[(size_t) i]);
+                    buf.setSample(2, i, k[(size_t) i]); buf.setSample(3, i, k[(size_t) i]);
+                }
+                r.p.processBlock(buf, midi);
+                for (int i = 0; i < 256; ++i)
+                {
+                    in.push_back(dry[(size_t) i] * (c.reversed ? -1.f : 1.f)); out.push_back(buf.getSample(0, i)); kick.push_back(k[(size_t) i]);
+                }
+                r.host.ppq += 256 * kTestBpm / 60.0 / 48000.0;
+            }
+        };
+        play(8.0);
+        Score score;
+        for (auto& v : r.p.headroomData[1]) score.data.push_back(v.load()); // a finished cycle
+        const auto fit = r.p.fitCurveToKick(0, style);
+        score.tip = fit.flipHelps;
+        score.wholeCycle = fit.wholeCycle;
+        if (fit.status != kickfit::Status::ok) return score;
+        score.ok = true;
+        score.points = (int) fit.curve.points.size();
+        score.open25 = fit.curve.evaluate(0.25f);
+        score.curve = fit.curve.serialize();
+        play(0.5); // the new curve glides in
+        const size_t from = out.size();
+        play(16.0);
+        float alone = 0.f, both = 0.f;
+        double eIn = 0.0, eOut = 0.0;
+        for (size_t i = from; i < out.size(); ++i)
+        {
+            alone = std::max({ alone, std::fabs(in[i]), std::fabs(kick[i]) });
+            both = std::max(both, std::fabs(out[i] + kick[i]));
+            eIn += (double) in[i] * in[i]; eOut += (double) out[i] * out[i];
+        }
+        score.over = 20.0 * std::log10(both / alone);   // dB the sum goes over the louder one alone
+        score.kept = 100.0 * eOut / eIn;                // share of the sound's energy that survives
+        // how much of the time the kick is sounding does adding the sound take more than 2.5 dB off it (26 ms stretches)
+        int sounding = 0, weak = 0;
+        for (size_t a = from; a + 1248 <= out.size(); a += 312)
+        {
+            double kk = 0.0, ss = 0.0;
+            for (size_t i = a; i < a + 1248; ++i) { kk += (double) kick[i] * kick[i]; ss += (double) (kick[i] + out[i]) * (kick[i] + out[i]); }
+            if (kk / 1248.0 < 0.5 * std::pow(0.2 * c.kickLevel, 2.0)) continue;
+            ++sounding;
+            if (ss < 0.56 * kk) ++weak;
+        }
+        score.weakened = sounding > 0 ? 100.0 * weak / sounding : 0.0;
+        return score;
+    }
+}
+
+static void testHeadroomFit()
+{
+    section("11h. Maximize (Full Band) against Detailed");
+    using detailedFit::Case;
+    const Case cases[] = {
+        { "808 at 55 Hz, locked to the beat",   55.0, 0.8f, 0.9f, 0.12f, false, false, true },
+        { "same, input polarity reversed",      55.0, 0.8f, 0.9f, 0.12f, true,  false, true },
+        { "49 Hz sub, loud as the kick",        49.0, 0.9f, 0.9f, 0.12f, false, false, true },
+        { "65 Hz, short tight kick",            65.4, 0.8f, 0.9f, 0.07f, false, false, true },
+        { "55 Hz, long kick",                   55.0, 0.7f, 0.9f, 0.22f, false, false, true },
+        { "55 Hz, different on every beat",     55.0, 0.8f, 0.9f, 0.12f, false, false, false },
+        { "quiet channels (all 12 dB down)",    55.0, 0.2f, 0.225f, 0.12f, false, false, true },
+        { "kick 6 dB louder than the bass",     55.0, 0.45f, 0.9f, 0.12f, false, false, true },
+        { "plucked 110 Hz bass",               110.0, 0.8f, 0.9f, 0.12f, false, true,  true },
+    };
+    std::printf("  %-36s | %-34s | %-34s\n", "", "Detailed: kept over dB kick hurt pts", "Maximize: kept over dB kick hurt pts");
+    double oldSum = 0.0, newSum = 0.0, worstOver = -100.0, worstHurt = 0.0;
+    int compared = 0;
+    for (const auto& c : cases)
+    {
+        const auto o = detailedFit::run(c, kickfit::Style::precise), n = detailedFit::run(c, kickfit::Style::maximize);
+        auto line = [](const detailedFit::Score& s) {
+            return s.ok ? fmt("%5.1f%%  %+5.2f    %4.1f%%     %2d", s.kept, s.over, s.weakened, s.points) : std::string("no curve");
+        };
+        std::printf("  %-36s | %-34s | %-34s\n", c.name, line(o).c_str(), line(n).c_str());
+        if (n.ok) { worstOver = std::max(worstOver, n.over); worstHurt = std::max(worstHurt, n.weakened); }
+        if (o.ok && n.ok) { oldSum += o.kept; newSum += n.kept; ++compared; }
+    }
+    check(compared == (int) std::size(cases), "both make a curve for every case");
+    check(worstHurt < 3.0, "Maximize: the kick is hardly ever weakened by more than 2.5 dB", fmt("worst %.1f%% of the time it sounds", worstHurt));
+    for (float depth : { 0.5f, 0.8f }) // the curve makes up for Depth, as far as it can
+    {
+        const auto half = detailedFit::run(cases[0], kickfit::Style::maximize, depth);
+        // below full depth even a closed curve lets (1 - depth) of the sound through: that sets how low the sum can be
+        const double floor = 20.0 * std::log10((cases[0].kickLevel + (1.f - depth) * cases[0].bassLevel) / cases[0].kickLevel);
+        check(half.ok && half.over < floor + 0.3, fmt("Maximize at depth %.1f: no further over than that depth forces", depth),
+              fmt("%+.2f dB over, a closed curve could give up to %+.2f", half.over, floor));
+    }
+    check(worstOver < 0.5, "Maximize: added to the kick it stays within 0.5 dB of the louder one alone", fmt("worst %+.2f dB", worstOver));
+    check(newSum > oldSum, "Maximize: keeps more of the sound than Detailed on average", fmt("%.1f%% against %.1f%%", newSum / std::max(1, compared), oldSum / std::max(1, compared)));
+}
+
+// The "try Ø IN" tip: what reversing would give is worked out from one recording, so it must match really reversing
+static void testPolarityTip()
+{
+    section("11i. Maximize: the polarity tip");
+    using detailedFit::Case;
+    Case c { "808", 55.0, 0.8f, 0.9f, 0.12f, false, false, true };
+    const auto normal = detailedFit::run(c, kickfit::Style::maximize);
+    c.reversed = true;
+    const auto reversed = detailedFit::run(c, kickfit::Style::maximize);
+    constexpr int step = headroom::values;
+    double worst = normal.data.size() == reversed.data.size() && ! normal.data.empty() ? 0.0 : 1.0;
+    for (size_t at = 0; worst < 0.5 && at + step <= normal.data.size(); at += step)
+    {
+        for (int j = 1; j < headroom::gains; ++j)
+            worst = std::max(worst, (double) std::fabs(normal.data[at + (size_t) (headroom::flippedAt + j - 1)] - reversed.data[at + (size_t) j]));
+        worst = std::max(worst, (double) std::fabs(normal.data[at + headroom::gains + 1] + reversed.data[at + headroom::gains + 1]));
+    }
+    check(worst < 1e-6, "what it records for reversed polarity is exactly what reversing gives", fmt("largest difference %.8f", worst));
+    check(reversed.tip && ! normal.tip, "the tip shows on the polarity that opens less, not on the better one",
+          fmt("kept %.1f%% with the tip, %.1f%% without", reversed.kept, normal.kept));
+    // when it shows, following it really does help
+    int shown = 0, helped = 0;
+    for (double hz : { 49.0, 55.0, 65.4 })
+        for (float tau : { 0.07f, 0.12f, 0.22f })
+        {
+            Case one { "", hz, 0.8f, 0.9f, tau, false, false, true };
+            const auto a = detailedFit::run(one, kickfit::Style::maximize);
+            one.reversed = true;
+            const auto b = detailedFit::run(one, kickfit::Style::maximize);
+            check(! (a.tip && b.tip), fmt("%.0f Hz, decay %.2f: never tells you to switch both ways", hz, (double) tau));
+            for (int way = 0; way < 2; ++way)
+                if ((way == 0 ? a : b).tip) { ++shown; if ((way == 0 ? b : a).kept > (way == 0 ? a : b).kept) ++helped; }
+        }
+    check(shown > 0 && helped == shown, "wherever it shows, switching keeps more of the sound", fmt("%d of %d", helped, shown));
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1780,6 +2058,9 @@ int main()
     testPointLimitState();
     testCurveFromKick();
     testScopeFreeze();
+    testCombinedView();
+    testHeadroomFit();
+    testPolarityTip();
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

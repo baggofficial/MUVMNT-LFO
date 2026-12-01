@@ -248,6 +248,8 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         bandVolume[b].setCurrentAndTargetValue(volumeGain(readParam(pBandGain[b], 0.f)));
     }
     dryScratch.setSize(2, juce::jmax(samplesPerBlock, 8192));
+    for (auto& list : mixBins) list.assign((size_t) juce::jmax(samplesPerBlock, 8192), 0);
+    for (auto& v : mixLastBin) v = -1;
     bypassMix = pBypass != nullptr && pBypass->load() > 0.5f ? 1.f : 0.f;
     zcrCoef = 1.f - std::exp(-1.f / (0.025f * (float) sampleRate));
     zcrSmooth = zcEnv = 0.f; zcState = 0;
@@ -390,7 +392,50 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
     }
 
     const double cycle = slot > 0 ? bandCycleSeconds[(size_t) slot - 1].load() : cycleSeconds.load();
-    result = kickfit::analyse(peaks, cycle, style, sound);
+    // "Maximize" works from how the two really add up (Headroom.h)
+    std::vector<float> opening, reversedOpening;
+    if (slot == 0 && style == kickfit::Style::maximize)
+    {
+        std::vector<std::vector<float>> cycles;
+        for (const auto& data : headroomData)
+        {
+            std::vector<float> copy(data.size());
+            for (size_t i = 0; i < data.size(); ++i) copy[i] = data[i].load(std::memory_order_relaxed);
+            cycles.push_back(std::move(copy));
+        }
+        float kickPeak = 0.f, soundPeak = 0.f;
+        for (const auto& one : cycles)
+            for (int i = 0; i < waveBins; ++i)
+            {
+                kickPeak = juce::jmax(kickPeak, one[(size_t) (i * headroom::values)]);
+                soundPeak = juce::jmax(soundPeak, std::sqrt(one[(size_t) (i * headroom::values + headroom::gains + 2)]));
+            }
+        for (float v : sound) soundPeak = juce::jmax(soundPeak, v * std::abs(juce::Decibels::decibelsToGain(readParam(pOutGain, 0.f))));
+        const int radius = juce::jlimit(1, waveBins / 16, (int) std::lround(0.013 / (cycle / waveBins)));
+        const float ceiling = juce::jmax(kickPeak, soundPeak);
+        opening = headroom::allowed(cycles, waveBins, ceiling, kickPeak, radius);
+        reversedOpening = headroom::allowed(cycles, waveBins, ceiling, kickPeak, radius, true);
+        // the plugin's gain is 1 - depth x (1 - curve): find the curve that gives the allowed gain
+        const float depth = readParam(pDepth, 1.f);
+        if (depth > 0.001f)
+            for (auto* list : { &opening, &reversedOpening })
+                for (auto& g : *list) g = juce::jlimit(0.f, 1.f, 1.f - (1.f - g) / depth);
+    }
+
+    result = kickfit::analyse(peaks, cycle, style, sound, opening);
+    if (! reversedOpening.empty() && result.status == kickfit::Status::ok && ! result.wholeCycle)
+    {   // would the other polarity open clearly further? Compare the finished curves, not the raw limits
+        const auto other = kickfit::analyse(peaks, cycle, style, sound, reversedOpening);
+        if (other.status == kickfit::Status::ok)
+        {
+            auto openness = [](const Envelope& e) {
+                float sum = 0.f;
+                for (int i = 0; i < waveBins; ++i) sum += e.evaluate(((float) i + 0.5f) / waveBins);
+                return sum / (float) waveBins;
+            };
+            result.flipHelps = openness(other.curve) - openness(result.curve) >= kickfit::flipWorthIt;
+        }
+    }
     if (result.status == kickfit::Status::ok) applyCurve(result.curve, slot);
     return result;
 }
@@ -622,6 +667,9 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         for (int c = 0; c < scChannels; ++c) scAt[c] = scData[c] + pos;
 
         scopeHold = ! host.playing && scopeRun == (applied.multiband ? 1 : 0);
+        recordMix = ! scopeHold && scChannels > 0 && editorOpen.load(std::memory_order_relaxed) && seg <= (int) mixBins[0].size();
+        if (! recordMix)
+            for (auto& v : mixLastBin) v = -1;
 
         if (applied.multiband && applied.dynEq) processMultiband<true>(view, h, scAt, scChannels);
         else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels);
@@ -647,6 +695,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
                         if (a > 0.8f) d[i] = std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) * 5.f), d[i]);
                     }
             }
+
+        if (recordMix) foldCombined(view, scAt, scChannels, applied.multiband, applied.three);
 
         if (fadeOutLeft > 0)
         {
@@ -690,6 +740,51 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     uiPhaseTimeMs.store(juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
     scopeFrozen.store(scopeHold, std::memory_order_release);
     blockCounter.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The finished output plus the sidechain, sample by sample, for the "kick + output" view. Reads only; changes no audio.
+void FreeLfoProcessor::foldCombined(const juce::AudioBuffer<float>& out, const float* const* scData, int scChannels, bool multiband, bool three)
+{
+    const int n = out.getNumSamples(), channels = out.getNumChannels();
+    if (channels == 0) return;
+    for (int lane = 0; lane < (multiband ? 3 : 1); ++lane)
+    {
+        if (multiband && ! three && lane == 1) continue;
+        const int slot = multiband ? lane + 1 : 0;
+        const auto& bins = mixBins[(size_t) lane];
+        int last = mixLastBin[slot], count = mixCount[slot];
+        for (int i = 0; i < n; ++i)
+        {
+            float output = 0.f, kick = 0.f;
+            for (int ch = 0; ch < channels; ++ch) output += out.getReadPointer(ch)[i];
+            for (int ch = 0; ch < scChannels; ++ch) kick += scData[ch][i];
+            output /= (float) channels;
+            kick /= (float) scChannels;
+            if (! (std::fabs(output) < 1e9f)) output = 0.f;
+            if (! (std::fabs(kick) < 1e9f)) kick = 0.f;
+            const float both = output + kick;
+            const int bin = bins[(size_t) i];
+            auto& low = mixMin[(size_t) slot][(size_t) bin];
+            auto& high = mixMax[(size_t) slot][(size_t) bin];
+            const bool isNew = bin != last;
+            last = bin;
+            count = isNew ? 1 : count + 1;
+            const float share = 1.f / (float) count;   // a running mean over the slice's samples
+            auto average = [bin, share, isNew](auto& list, float value) {
+                auto& at = list[(size_t) bin];
+                const float before = isNew ? 0.f : at.load(std::memory_order_relaxed);
+                at.store(before + (value - before) * share, std::memory_order_relaxed);
+            };
+            average(mixOutPower[(size_t) slot], output * output);
+            average(mixKickPower[(size_t) slot], kick * kick);
+            average(mixSumPower[(size_t) slot], both * both);
+            if (isNew) { low.store(both, std::memory_order_relaxed); high.store(both, std::memory_order_relaxed); continue; }
+            if (both < low.load(std::memory_order_relaxed)) low.store(both, std::memory_order_relaxed);
+            if (both > high.load(std::memory_order_relaxed)) high.store(both, std::memory_order_relaxed);
+        }
+        mixLastBin[slot] = last;
+        mixCount[slot] = count;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -791,6 +886,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             smoothedGain = smoothStep(smoothedGain, target, c); // lands exactly: gain 1 stays a perfect null
             gain[i] = smoothedGain;
             bins[i] = juce::jmin(waveBins - 1, (int) (p * waveBins));
+            if (recordMix) mixBins[0][(size_t) (start + i)] = (juce::uint16) bins[i];
 
             p += inc;
             if (p >= 1.0) p -= std::floor(p);
@@ -831,6 +927,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
                     noteSidechainSlice(0, cycleSeconds.load(std::memory_order_relaxed), (float) offset, (size_t) bin,
                                        waveMin[(size_t) bin].load(std::memory_order_relaxed), waveMax[(size_t) bin].load(std::memory_order_relaxed));
                 track(waveMin, waveMax, mono);
+                if (scChannels > 0) noteHeadroom((size_t) bin, isNew, mono * outGain.getTargetValue(), scMono);
                 if (scChannels > 0) track(scMin, scMax, scMono);
 
                 // Rough pitch for the rainbow: zero crossings per sample (with hysteresis against noise), averaged over ~25 ms.
@@ -1013,6 +1110,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             gate[b] = smoothStep(gate[b], gateTarget[b], declickCoef);
             g[b] = bandSmoothed[b] * gate[b] * bandVolume[b].getNextValue();
             bin[b] = juce::jmin(waveBins - 1, (int) (L.p * waveBins));
+            if (recordMix) mixBins[(size_t) b][(size_t) s] = (juce::uint16) bin[b];
 
             L.p += L.inc;
             if (L.p >= 1.0) L.p -= std::floor(L.p);
@@ -1041,12 +1139,14 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         }
 
         double sb[3] = { 0.0, 0.0, 0.0 };
+        float wholeKick = 0.f;
         if (scOn)
         {
             double x = 0.0;
             for (int c = 0; c < scChannels; ++c) x += scData[c][s];
             x /= (double) scChannels;
             if (!(std::fabs(x) < 1e9)) x = 0.0;
+            wholeKick = (float) x;
             if constexpr (useDynamicEq) scDynEq.process(0, x, three, DynamicEq::Mix {}, sb);
             else { if (three) scCrossover.process3(0, x, sb); else scCrossover.process2(0, x, sb); }
         }
@@ -1070,15 +1170,15 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 {
                     if (isNew) noteSidechainSlice(b + 1, bandCycleSeconds[(size_t) b].load(std::memory_order_relaxed), laneSig[b].offset, (size_t) bin[b],
                                                   bwMin[(size_t) b][(size_t) bin[b]].load(std::memory_order_relaxed), bwMax[(size_t) b][(size_t) bin[b]].load(std::memory_order_relaxed));
-                    auto& klo = bandScMin[(size_t) b][(size_t) bin[b]];
-                    auto& khi = bandScMax[(size_t) b][(size_t) bin[b]];
-                    const float kv = (float) sb[b];
-                    if (isNew) { klo.store(kv, std::memory_order_relaxed); khi.store(kv, std::memory_order_relaxed); }
-                    else
-                    {
-                        if (kv < klo.load(std::memory_order_relaxed)) klo.store(kv, std::memory_order_relaxed);
-                        if (kv > khi.load(std::memory_order_relaxed)) khi.store(kv, std::memory_order_relaxed);
-                    }
+                    auto record = [isNew, at = (size_t) bin[b]](auto& mn, auto& mx, float value) {
+                        auto& low = mn[at];
+                        auto& high = mx[at];
+                        if (isNew) { low.store(value, std::memory_order_relaxed); high.store(value, std::memory_order_relaxed); return; }
+                        if (value < low.load(std::memory_order_relaxed)) low.store(value, std::memory_order_relaxed);
+                        if (value > high.load(std::memory_order_relaxed)) high.store(value, std::memory_order_relaxed);
+                    };
+                    record(bandScMin[(size_t) b], bandScMax[(size_t) b], (float) sb[b]);
+                    record(fullScMin[(size_t) b], fullScMax[(size_t) b], wholeKick);
                 }
                 auto& lo = bwMin[(size_t) b][(size_t) bin[b]];
                 auto& hi = bwMax[(size_t) b][(size_t) bin[b]];
@@ -1111,6 +1211,9 @@ void FreeLfoProcessor::getStateInformation(juce::MemoryBlock& dest)
     state.setProperty("envMid", juce::String(getEnvelope(2).serialize()), nullptr);
     state.setProperty("envHigh", juce::String(getEnvelope(3).serialize()), nullptr);
     state.setProperty("endZone", showEndZone.load(), nullptr);
+    state.setProperty("fullKick", showFullKick.load(), nullptr);
+    state.setProperty("combined", showCombined.load(), nullptr);
+    state.setProperty("cancelMarks", showCancel.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, dest);
 }
@@ -1148,6 +1251,9 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
                     if (! std::isfinite(apvts.getRawParameterValue(ranged->paramID)->load()))
                         ranged->setValueNotifyingHost(ranged->getDefaultValue());
             showEndZone.store(state.hasProperty("endZone") && (bool) state["endZone"]);
+            showFullKick.store(state.hasProperty("fullKick") && (bool) state["fullKick"]);
+            showCombined.store(state.hasProperty("combined") && (bool) state["combined"]);
+            showCancel.store(state.hasProperty("cancelMarks") && (bool) state["cancelMarks"]);
             if (state.hasProperty("envelope"))
                 setEnvelope(Envelope::deserialize(state["envelope"].toString().toStdString()));
             const char* keys[3] = { "envLow", "envMid", "envHigh" };

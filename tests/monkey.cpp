@@ -219,7 +219,7 @@ int main(int argc, char** argv)
                 proc.applyBandCurves({ set.low, set.mid, set.high }, set.three);
             }
         }
-        else if (what < 0.835f) proc.fitCurveToKick(pick(FreeLfoProcessor::numSlots), unit() < 0.5f ? kickfit::Style::safe : kickfit::Style::precise); // the kick buttons
+        else if (what < 0.835f) proc.fitCurveToKick(pick(FreeLfoProcessor::numSlots), static_cast<kickfit::Style>(pick(3))); // the kick buttons
         else if (what < 0.86f) editor->setSize(880 + pick(1121), 500 + pick(801));
         else if (what < 0.875f) { popup.reset(); proc.editorBeingDeleted(editor.get()); editor.reset(); } // as a host closes it
         else if (what < 0.89f) popup = PresetMenu::createPanel(proc, pick(FreeLfoProcessor::numSlots), nullptr, editor->getLookAndFeel());

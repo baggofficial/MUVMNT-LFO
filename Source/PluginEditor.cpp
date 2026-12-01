@@ -97,8 +97,23 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     addAndMakeVisible(bypassBtn);   // after the panel, so it sits on top of it
     addAndMakeVisible(kickSafeBtn);
     addAndMakeVisible(kickPreciseBtn);
-    kickSafeBtn.onClick = [this] { kickSafeBtn.flash(); kickPreciseBtn.clearFlash(); curveFromKick(kickfit::Style::safe); };
-    kickPreciseBtn.onClick = [this] { kickPreciseBtn.flash(); kickSafeBtn.clearFlash(); curveFromKick(kickfit::Style::precise); };
+    addAndMakeVisible(kickMaxBtn);
+    addAndMakeVisible(hideCurveBtn);
+    addAndMakeVisible(combinedBtn);
+    addAndMakeVisible(cancelBtn);
+    syncViewButtons();
+    hideCurveBtn.onClick = [this] { proc.hideCurve.store(hideCurveBtn.getToggleState()); repaint(); };
+    combinedBtn.onClick = [this] { proc.showCombined.store(combinedBtn.getToggleState()); repaint(); };
+    cancelBtn.onClick = [this] { proc.showCancel.store(cancelBtn.getToggleState()); repaint(); };
+    auto press = [this](KickButton& pressed, kickfit::Style style) {
+        for (auto* other : { &kickSafeBtn, &kickPreciseBtn, &kickMaxBtn })
+            if (other != &pressed) other->clearFlash(); // only the last one pressed glows
+        pressed.flash();
+        curveFromKick(style);
+    };
+    kickSafeBtn.onClick = [this, press] { press(kickSafeBtn, kickfit::Style::safe); };
+    kickPreciseBtn.onClick = [this, press] { press(kickPreciseBtn, kickfit::Style::precise); };
+    kickMaxBtn.onClick = [this, press] { press(kickMaxBtn, kickfit::Style::maximize); };
     addAndMakeVisible(kickHeading);
     // the multiband tab's band-count and type dropdowns sit in this header
     addChildComponent(mbPanel.bandsBox);
@@ -212,6 +227,13 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     sendLookAndFeelChange(); // make every child (slider text boxes included) pick up the theme colours
 }
 
+void FreeLfoEditor::syncViewButtons() // a project load can change them
+{
+    hideCurveBtn.setToggleState(proc.hideCurve.load(), juce::dontSendNotification);
+    combinedBtn.setToggleState(proc.showCombined.load(), juce::dontSendNotification);
+    cancelBtn.setToggleState(proc.showCancel.load(), juce::dontSendNotification);
+}
+
 void FreeLfoEditor::setFrameRate(int framesPerSecond, bool persist)
 {
     thirtyFps = framesPerSecond <= 30;
@@ -250,8 +272,16 @@ static juce::String kickMessage(const kickfit::Result& r)
 void FreeLfoEditor::curveFromKick(kickfit::Style style)
 {
     const auto result = proc.fitCurveToKick(shownMb ? mbPanel.currentSlot() : 0, style);
-    const auto text = kickMessage(result);
-    const double showFor = text.isEmpty() ? 0.0 : 4500.0; // success also takes an earlier press's message away
+    auto text = kickMessage(result);
+    double showFor = text.isEmpty() ? 0.0 : 4500.0; // success also takes an earlier press's message away
+    if (result.status == kickfit::Status::ok && style == kickfit::Style::maximize && ! shownMb)
+    {
+        if (result.wholeCycle)
+            text = "Maximize can't shape this kick yet (long, or several hits). This is Detailed's method.";
+        else if (result.flipHelps)
+            text = juce::String::fromUTF8("Tip: your sound may fit the kick better with \xC3\x98 IN switched. Try it, play a few beats, press Maximize again.");
+        if (text.isNotEmpty()) showFor = 8000.0;
+    }
     if (shownMb) mbPanel.showNote(text, showFor);
     else curve.showNote(text, showFor);
     undoBtn.setEnabled(proc.canUndo());
@@ -370,27 +400,38 @@ void FreeLfoEditor::resized()
     // ---- second bar.  Left, how the sound is processed:  Single / Multiband, then (Multiband only) bands and type.
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset
     constexpr int together = 6; // controls that belong to one group
+    const bool narrow = tools.getWidth() < 900; // Multiband fills this bar: near the smallest window everything closes up a bit
     modeSwitch.setBounds(tools.removeFromLeft(ModeSwitchButton::width));
     if (mb)
     {
         divide(tools, false);
-        mbPanel.bandsBox.setBounds(tools.removeFromLeft(92).reduced(0, 2));
-        tools.removeFromLeft(together);
-        mbPanel.engineBox.setBounds(tools.removeFromLeft(112).reduced(0, 2));
+        mbPanel.bandsBox.setBounds(tools.removeFromLeft(narrow ? 80 : 92).reduced(0, 2));
+        tools.removeFromLeft(narrow ? 4 : together);
+        mbPanel.engineBox.setBounds(tools.removeFromLeft(narrow ? 100 : 112).reduced(0, 2));
     }
-    reset.setBounds(tools.removeFromRight(88).reduced(0, 3));
-    tools.removeFromRight(together);
-    presetBtn.setBounds(tools.removeFromRight(96)); // choosing a shape and resetting it sit together: both replace the curve
+    reset.setBounds(tools.removeFromRight(narrow && mb ? 82 : 88).reduced(0, 3));
+    tools.removeFromRight(narrow && mb ? 4 : together);
+    presetBtn.setBounds(tools.removeFromRight(narrow && mb ? 92 : 96)); // choosing a shape and resetting it sit together: both replace the curve
     divide(tools, true);
     gridBox.setBounds(tools.removeFromRight(46).reduced(0, 3));
     tools.removeFromRight(6);
     snap.setBounds(tools.removeFromRight(toggleWidth("Snap")));
-    tools.removeFromRight(14);
+    tools.removeFromRight(narrow && mb ? 8 : 14);
     bezier.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
+    // left of the bezier handles, the other switches for what the graph shows:  eye, kick + output, phase warning
+    const int between = narrow && mb ? 2 : 4;
+    tools.removeFromRight(between);
+    cancelBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
+    tools.removeFromRight(between);
+    combinedBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
+    tools.removeFromRight(between);
+    hideCurveBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
     tools.removeFromRight(14);
     retrigger.setBounds(tools.removeFromRight(toggleWidth("MIDI retrigger")));
 
     clipBtn.setVisible(mb);
+    kickMaxBtn.setEnabled(! mb);   // it only works on the Full Band curve
+    kickMaxBtn.setAlpha(mb ? 0.35f : 1.f);
 
     // ---- under the graph: the control strip, with the meters' column carrying on beside it (gains, clipper)
     auto body = r;
@@ -411,10 +452,13 @@ void FreeLfoEditor::resized()
         auto k = column.kick;
         separators.push_back({ k.getX(), k.getY() + 18, 1, 48 });
         kickHeading.setBounds(k.removeFromTop(controls::captionH));
-        // centred on the dials' middle, a pixel low: that leaves clear air under the heading
-        auto both = k.withTrimmedBottom(16).withSizeKeepingCentre(kicktool::buttonWidth, 2 * kicktool::buttonHeight + kicktool::buttonGap).translated(0, 1);
-        kickSafeBtn.setBounds(both.removeFromTop(kicktool::buttonHeight));
-        kickPreciseBtn.setBounds(both.removeFromBottom(kicktool::buttonHeight));
+        // the three under the heading, centred in the space the dials and their values take
+        auto all = k.withSizeKeepingCentre(kicktool::buttonWidth, 3 * kicktool::buttonHeight + 2 * kicktool::buttonGap).translated(0, 1);
+        kickSafeBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
+        all.removeFromTop(kicktool::buttonGap);
+        kickPreciseBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
+        all.removeFromTop(kicktool::buttonGap);
+        kickMaxBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
     }
 
     if (mb) { mbPanel.setBounds(r); repaint(); return; }

@@ -61,6 +61,47 @@ namespace overlap
         }
     }
 
+    constexpr float cancelRatio = 0.63f; // marked when adding the two leaves under this share of the louder one's power (-2 dB)
+
+    // Where the kick and the plugin's finished output cancel: added together they are clearly weaker than the louder of the
+    // two alone. Unlike mark(), this is about the waveforms themselves, so polarity, timing and phase all count, at the
+    // levels the two really have. Each argument is the mean square per slice (output, kick, and the two added), judged
+    // over the same width as the loudness outline so that a whole swing is taken together. Returns false if nothing is.
+    inline bool markCancel(const float* outPower, const float* kickPower, const float* sumPower, double cycleSeconds, bool* marked)
+    {
+        std::fill(marked, marked + bins, false);
+        const int radius = radiusFor(cycleSeconds);
+        double o = 0.0, k = 0.0, s = 0.0;
+        for (int i = -radius; i <= radius; ++i)
+        {
+            o += outPower[i & (bins - 1)]; k += kickPower[i & (bins - 1)]; s += sumPower[i & (bins - 1)];
+        }
+        const double floor = (double) silence * silence * 0.5 * (2 * radius + 1); // a -40 dB sine: quieter is nothing to compare
+        bool candidate[bins];
+        for (int i = 0; i < bins; ++i)
+        {
+            const double louder = std::max(o, k);
+            candidate[i] = std::min(o, k) > floor * 0.1 && louder > floor && s < cancelRatio * louder;
+            const int in = (i + radius + 1) & (bins - 1), gone = (i - radius) & (bins - 1);
+            o += (double) outPower[in] - outPower[gone];
+            k += (double) kickPower[in] - kickPower[gone];
+            s += (double) sumPower[in] - sumPower[gone];
+        }
+        bool any = false;
+        int from = -1;
+        for (int i = 0; i <= bins; ++i)
+        {
+            const bool on = i < bins && candidate[i];
+            if (on && from < 0) from = i;
+            if (! on && from >= 0)
+            {
+                if (i - from >= shortest) { std::fill(marked + from, marked + i, true); any = true; }
+                from = -1;
+            }
+        }
+        return any;
+    }
+
     // `kick` and `sound`: the loudest |sample| in each slice of the cycle, the sound as it comes in. `gain`: what the plugin
     // does to it there. Each side is measured against its own peak, so send levels don't matter; the sound is judged after
     // the ducking, so a spot where the curve really ducks under the kick is not marked. Returns false if nothing is marked.

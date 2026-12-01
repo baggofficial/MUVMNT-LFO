@@ -29,6 +29,7 @@ public:
     {
         kickSafeBtn.animate();    // the fading glow after a press (idle: one comparison)
         kickPreciseBtn.animate();
+        kickMaxBtn.animate();
         if (shownMb) { mbPanel.animate(thirtyFps ? 1 : 2); return; }
         curve.animate();
         curveMeter.animate();
@@ -66,7 +67,12 @@ private:
     ThemeToggle themeBtn;
     FrameRateButton fpsBtn;        // left of the light / dark button
     bool thirtyFps = false;
-    KickButton kickSafeBtn { false }, kickPreciseBtn { true };   // beside the Waveform knob, in both tabs
+    KickButton kickSafeBtn { KickButton::Kind::simple }, kickPreciseBtn { KickButton::Kind::detailed },
+               kickMaxBtn { KickButton::Kind::maximize };   // beside the Waveform knob, in both tabs (Maximize: Full Band only)
+    HideCurveButton hideCurveBtn;       // view switches in the second bar, left of the bezier handles
+    CombinedViewButton combinedBtn;
+    CancelMarkButton cancelBtn;
+    void syncViewButtons();
     KickHeading kickHeading;
     HistoryButton undoBtn { false }, redoBtn { true };
     juce::Slider gridBox;                                                                   // draggable number: grid lines + snap
@@ -88,6 +94,7 @@ private:
     {
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
+        syncViewButtons();
         if (multibandOn() != shownMb) updateTab();
         else if (!shownMb) rate.updateText();   // cheap: only touches the label if the text really changed
     }

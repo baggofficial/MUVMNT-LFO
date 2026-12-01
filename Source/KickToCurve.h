@@ -24,7 +24,7 @@
 
 namespace kickfit
 {
-    enum class Style { safe, precise };
+    enum class Style { safe, precise, maximize }; // maximize: Full Band (like precise, but from `opening`)
 
     enum class Status
     {
@@ -43,6 +43,8 @@ namespace kickfit
         Status status = Status::quiet;
         int hits = 0;
         bool soundHeard = false;   // precise: the sound being ducked was audible, so the curve takes it into account
+        bool wholeCycle = false;   // the curve came from the whole-cycle method (long kick, several hits), which ignores `opening`
+        bool flipHelps = false;    // maximize (set by the plugin): reversed polarity would let the curve open clearly further
         Envelope curve;   // only meaningful when status is ok
     };
 
@@ -51,7 +53,11 @@ namespace kickfit
     constexpr float duckFully = 0.70f;        // ... and where the curve is all the way down
     constexpr float preciseFloor = 0.05f;     // precise: outline below this share of the peak counts as silence
     constexpr int preciseKnots = 10;          // precise: the most points it adds inside the fade
+    constexpr int openingKnots = 10;          // maximize: the most points it adds inside the fade
     constexpr float preciseClose = 0.015f;    // ... and it stops adding once the curve is this close everywhere
+    constexpr double openingHold = 0.030;     // maximize: fully ducked for this long after the hit starts (its punch) ...
+    constexpr double openingRise = 0.010;     // ... then no steeper than from nothing to full in this long
+    constexpr float flipWorthIt = 0.08f;      // tip to reverse polarity when that opens this much more (share of the whole graph)
     constexpr float onBeatEarly = 0.08f;      // a hit this close to the loop point (before it) ...
     constexpr float onBeatLate = 0.06f;       // ... or this close after it counts as "on the beat"
     constexpr int wholeMostHits = 4;          // precise, whole cycle: the most hits it takes on in one cycle ...
@@ -353,7 +359,8 @@ namespace kickfit
     namespace detail
     {
         // one hit and its fade (both styles)
-        inline Result oneHit(const std::vector<float>& peaks, double cycleSeconds, Style style, const std::vector<float>& sound);
+        inline Result oneHit(const std::vector<float>& peaks, double cycleSeconds, Style style, const std::vector<float>& sound,
+                             const std::vector<float>& opening);
 
         // how loud the sound being ducked is in each slice, against its own peak (all 1 without an audible sound)
         inline std::vector<float> busyness(const std::vector<float>& sound, int n, int radius, bool& heard)
@@ -378,11 +385,13 @@ namespace kickfit
     // `sound` (used by precise only): the same for the signal being ducked; the plugin passes the loudest of the last few
     // cycles, so the curve also fits beats that differ from the last one. Without it, or when it is silent, precise
     // assumes the sound is at full level all the way through.
+    // `opening` (maximize only): how far the curve may open in each slice, worked out from how the two signals
+    // really add up (Headroom.h). When given, it replaces the estimate from the two loudness outlines for a single hit.
     inline Result analyse(const std::vector<float>& peaks, double cycleSeconds, Style style = Style::safe,
-                          const std::vector<float>& sound = {})
+                          const std::vector<float>& sound = {}, const std::vector<float>& opening = {})
     {
-        Result res = detail::oneHit(peaks, cycleSeconds, style, sound);
-        if (style != Style::precise || (res.status != Status::noGaps && res.status != Status::severalHits)) return res;
+        Result res = detail::oneHit(peaks, cycleSeconds, style, sound, opening);
+        if (style == Style::safe || (res.status != Status::noGaps && res.status != Status::severalHits)) return res;
 
         // precise has a second way for long kicks and for several hits in a cycle; if that will not do either, the
         // first answer (why it cannot) stands
@@ -400,6 +409,7 @@ namespace kickfit
         if (detail::wholeCycle(outline, busy, cycleSeconds, curve, hits))
         {
             res.status = Status::ok;
+            res.wholeCycle = true;
             res.hits = hits;
             res.soundHeard = heard;
             res.curve = std::move(curve);
@@ -407,7 +417,8 @@ namespace kickfit
         return res;
     }
 
-    inline Result detail::oneHit(const std::vector<float>& peaks, double cycleSeconds, Style style, const std::vector<float>& sound)
+    inline Result detail::oneHit(const std::vector<float>& peaks, double cycleSeconds, Style style, const std::vector<float>& sound,
+                                 const std::vector<float>& opening)
     {
         Result res;
         const int n = (int) peaks.size();
@@ -448,7 +459,7 @@ namespace kickfit
         // The outline's smoothing makes a sharp attack (clicks, so mostly the mid and high bands) seem to start a few
         // milliseconds before it does: a kick right on the beat then looks early. safe plays it safe and holds silence from
         // there to the loop point; precise takes it as on the beat, so its drop simply ends at the loop point.
-        if (style == Style::precise && early && (double) (1.f - onset) * cycleSeconds <= preciseBlur) early = false;
+        if (style != Style::safe && early && (double) (1.f - onset) * cycleSeconds <= preciseBlur) early = false;
 
         std::vector<float> duck((size_t) n);
         for (int i = 0; i < n; ++i) duck[(size_t) i] = std::clamp((outline[(size_t) i] - duckFrom) / (duckFully - duckFrom), 0.f, 1.f);
@@ -491,6 +502,33 @@ namespace kickfit
             top.inDx = std::min((h.x2 - 1.f) * span, -span * 0.001f);
             top.inDy = h.y2 - 1.f;
             fadePoints = { from, top };
+        }
+        else if ((int) opening.size() == n)
+        {
+            // Maximize: as far open as the two signals allow. Taken as the lowest over a few ms around each slice, then
+            // only ever rising (each slice no higher than anything after it, so there are no steps up and down)
+            res.soundHeard = true;
+            const int near = std::max(1, radius / 2);
+            const int ducked = std::min(end - 8, std::max(first, onBeat ? 0 : start) + std::max(1, (int) std::lround(openingHold / sliceSeconds)));
+            const float perSlice = (float) (sliceSeconds / openingRise);
+            std::vector<float> room((size_t) n, 1.f);
+            for (int i = ducked; i < end; ++i)
+            {
+                float low = 1.f;
+                for (int j = std::max(first, i - near); j <= std::min(end - 1, i + near); ++j) low = std::min(low, std::clamp(opening[(size_t) j], 0.f, 1.f));
+                room[(size_t) i] = low;
+            }
+            for (int i = end - 2; i >= ducked; --i) room[(size_t) i] = std::min(room[(size_t) i], room[(size_t) (i + 1)]);
+            int from = std::max(first, ducked - 1);
+            for (int i = from; i < end - 6; ++i) if (room[(size_t) i] <= 0.02f) from = i;
+            for (int i = from; i < end; ++i) room[(size_t) i] = std::min(room[(size_t) i], (float) (i - from) * perSlice);
+            int full = end - 1;
+            while (full - 1 > from + 4 && room[(size_t) (full - 1)] >= 0.97f) --full;
+            std::vector<float> target(room.begin() + from, room.begin() + full + 1);
+            target.front() = 0.f;
+            if (! onBeat || room[(size_t) full] >= 0.97f) target.back() = 1.f;
+            fadePoints = detail::follow(target, from, n, {}, openingKnots);
+            if (onBeat) fadePoints.back().x = std::min(fadePoints.back().x, dropAt);
         }
         else
         {

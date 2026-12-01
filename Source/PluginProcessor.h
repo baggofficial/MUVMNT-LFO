@@ -7,6 +7,7 @@
 #include "Crossover.h"
 #include "DynamicEq.h"
 #include "KickToCurve.h"
+#include "Headroom.h"
 
 class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -101,8 +102,25 @@ public:
     // beats are rarely quite like the last one. Recorded only while the sidechain is (24 KB).
     static constexpr int olderCycles = 3;
     std::array<std::array<std::array<std::atomic<float>, waveBins>, olderCycles>, 4> olderSound {};
+    // "Maximize" in Full Band (see Headroom.h): per slice, the cycle being recorded and the ones before it. 96 KB.
+    std::array<std::array<std::atomic<float>, waveBins * headroom::values>, olderCycles + 1> headroomData {};
     // Multiband: the sidechain signal split by a copy of the crossover, so each band can be compared with the same part of it.
     std::array<std::array<std::atomic<float>, waveBins>, 3> bandScMin {}, bandScMax {};
+    // ... and the sidechain signal unsplit, folded onto each band's cycle: the "whole kick" view in Multiband. Display only;
+    // Auto Curve and the overlap marker keep working from each band's own part. Always recorded alongside, so switching
+    // views also works on a held graph.
+    std::array<std::array<std::atomic<float>, waveBins>, 3> fullScMin {}, fullScMax {};
+    std::atomic<bool> showFullKick { false };   // the button beside Audio View in Multiband; saved with the project
+    // The plugin's finished output plus the sidechain signal, added sample by sample (both as mono) and folded onto each
+    // curve slot's cycle: where the two cancel, this is smaller than either. In Multiband that is the whole output and the
+    // whole kick, on the band's cycle. Display only; recorded while the window is open and a sidechain is connected.
+    std::array<std::array<std::atomic<float>, waveBins>, 4> mixMin {}, mixMax {};
+    // ... and how strong each was in that slice: the mean square of the output, of the sidechain and of the two added.
+    // Where the sum is clearly weaker than the louder one alone, they are cancelling (see overlap::markCancel).
+    std::array<std::array<std::atomic<float>, waveBins>, 4> mixOutPower {}, mixKickPower {}, mixSumPower {};
+    std::atomic<bool> showCombined { false };   // the "kick + output" view; saved with the project
+    std::atomic<bool> showCancel { false };     // the red hatching where the two cancel; off until asked for; saved with the project
+    std::atomic<bool> hideCurve { false };      // the curve is hidden to see the audio; lasts as long as the plugin, not saved
     std::atomic<double> cycleSeconds { 0.5 }; // length of one LFO cycle, for the editor's smoothing preview
     std::atomic<bool> editorOpen { false }; // set by the editor; the waveform analysis only runs while it is true
     // Rough pitch of the input at each phase bin (0 = low ... 1 = high, on a log axis; -1 = not measured yet).
@@ -166,6 +184,40 @@ private:
     // the DAW hasn't played, or it played with the window closed. That graph is held while the DAW is stopped.
     int scopeRun = -1;
     bool scopeHold = false;
+    // The cycle slice of every sample in the piece being processed, one list per LFO, so the finished output (known only
+    // after the OUT trim and the clipper) can be recorded in the right place. Sized in prepareToPlay.
+    std::array<std::vector<juce::uint16>, 3> mixBins;
+    bool recordMix = false;
+    int mixLastBin[4] = { -1, -1, -1, -1 };
+    int mixCount[4] = {};   // samples so far in the slice being recorded
+    int headroomCount = 0;  // the same for the headroom data
+    // One sample of the sound (as it would leave with the curve fully open) and the kick, into this cycle's slice
+    void noteHeadroom(size_t bin, bool isNew, float sound, float kick)
+    {
+        if (! (std::fabs(sound) < 1e9f)) sound = 0.f;
+        if (! (std::fabs(kick) < 1e9f)) kick = 0.f;
+        headroomCount = isNew ? 1 : headroomCount + 1;
+        auto* at = &headroomData[0][bin * headroom::values];
+        for (int j = 0; j < headroom::gains; ++j)
+        {
+            const float both = std::fabs(kick + (float) j / (headroom::gains - 1) * sound);
+            if (isNew || both > at[j].load(std::memory_order_relaxed)) at[j].store(both, std::memory_order_relaxed);
+        }
+        for (int j = 1; j < headroom::gains; ++j) // the same with the sound's polarity reversed, for the Ø IN tip
+        {
+            const float both = std::fabs(kick - (float) j / (headroom::gains - 1) * sound);
+            auto& slot = at[headroom::flippedAt + j - 1];
+            if (isNew || both > slot.load(std::memory_order_relaxed)) slot.store(both, std::memory_order_relaxed);
+        }
+        const float powers[3] = { kick * kick, kick * sound, sound * sound };
+        const float share = 1.f / (float) headroomCount;
+        for (int j = 0; j < 3; ++j)
+        {
+            const float before = isNew ? 0.f : at[headroom::gains + j].load(std::memory_order_relaxed);
+            at[headroom::gains + j].store(before + (powers[j] - before) * share, std::memory_order_relaxed);
+        }
+    }
+    void foldCombined(const juce::AudioBuffer<float>& out, const float* const* scData, int scChannels, bool multiband, bool three);
     // A held recording belongs to the rate and offset it was made with: after a change, Auto Curve must not use it
     void checkHeldSidechain(int slot, double cycle, float offset)
     {
@@ -193,6 +245,14 @@ private:
         for (int k = olderCycles - 1; k > 0; --k)
             history[(size_t) k][bin].store(fromThisRun ? history[(size_t) k - 1][bin].load(std::memory_order_relaxed) : 0.f, std::memory_order_relaxed);
         history[0][bin].store(fromThisRun ? juce::jmax(std::abs(oldLow), std::abs(oldHigh)) : 0.f, std::memory_order_relaxed);
+        if (slot == 0)
+            for (int k = olderCycles; k > 0; --k)
+                for (int j = 0; j < headroom::values; ++j)
+                {
+                    const size_t at = bin * headroom::values + (size_t) j;
+                    headroomData[(size_t) k][at].store(fromThisRun ? headroomData[(size_t) k - 1][at].load(std::memory_order_relaxed) : 0.f,
+                                                       std::memory_order_relaxed);
+                }
         if (count < waveBins) ++count;
         fresh.store(count, std::memory_order_relaxed);
     }

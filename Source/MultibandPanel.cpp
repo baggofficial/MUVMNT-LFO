@@ -750,6 +750,9 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
     }
     bandsA = std::make_unique<CA>(proc.apvts, "mbBands", bandsBox);
     engineA = std::make_unique<CA>(proc.apvts, "mbEngine", engineBox);
+    fullKickBtn.setToggleState(proc.showFullKick.load(), juce::dontSendNotification);
+    fullKickBtn.onClick = [this] { proc.showFullKick.store(fullKickBtn.getToggleState()); curve.repaint(); };
+    addAndMakeVisible(fullKickBtn);
     linkBtn.setTooltip("Use the same Rate for all bands");
     addAndMakeVisible(linkBtn);
     linkA = std::make_unique<BA>(proc.apvts, "mbLink", linkBtn);
@@ -785,6 +788,10 @@ int MultibandPanel::signature() const
 
 void MultibandPanel::timerCallback()
 {
+    fullKickBtn.setToggleState(proc.showFullKick.load(), juce::dontSendNotification);   // a project load can change it
+    const bool combined = proc.showCombined.load();   // that view always uses the whole kick: the choice has nothing to change
+    fullKickBtn.setEnabled(! combined);
+    fullKickBtn.setAlpha(combined ? 0.35f : 1.f);
     if (signature() != lastSig) rebind();
     else rate.updateText(); // picks up dotted / triplet changes (cheap: only touches the label if the text changed)
 }
@@ -881,6 +888,11 @@ void MultibandPanel::resized()
     controls::place(smoothL, smooth, column.knob[2], controls::dial);
     controls::place(offsetL, offset, column.knob[3], controls::dial);
     controls::place(waveL, wave, column.knob[4], controls::viewDial);
+    {   // beside the Audio View dial, level with its middle: both only change what the graph shows
+        const int centreY = column.knob[4].getY() + controls::captionH + (controls::height - controls::captionH - 16) / 2;
+        fullKickBtn.setBounds(column.knob[4].getCentreX() + (int) (controls::viewDial * 0.5f) + controls::capsuleGap, centreY - 12, 28, 24);
+        fullKickBtn.toFront(false);   // the knob's own bounds are the whole column
+    }
     placeChains();
 }
 

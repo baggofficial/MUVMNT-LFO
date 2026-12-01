@@ -56,10 +56,15 @@ private:
     void renderGrid(juce::Graphics&);
     juce::String cachedLabels; // the labels the cached grid image was drawn with
     void drawWaveforms(juce::Graphics&);
+    void drawCombined(juce::Graphics&, float opacity);
+    void drawOverEdges(juce::Graphics&);
+    bool findCancel(bool* marked) const;   // where the kick and the output cancel, on this graph's cycle
+    void hatch(juce::Graphics&, const bool* marked, juce::Colour wash, juce::Colour lines);
+    void drawViewLabel(juce::Graphics&, const juce::String&);
     void drawOverlap(juce::Graphics&, const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mn,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mx,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMn,
-                     const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMx, float opacity);
+                     const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMx, const bool* cancelling, float opacity);
     void renderCurveLayer(juce::Graphics&);
     size_t computeKey() const;
     float bandVolumeGain() const;
@@ -79,6 +84,7 @@ private:
     bool nearCurve(juce::Point<float> p) const; // is p within a few pixels of the drawn curve line?
     juce::Point<float> handleScreen(int point, int kind) const;
     bool hasHandle(int point, int kind) const;
+    static constexpr float hiddenHandle = 10.f; // pixels: the point's dot (5.5) plus the handle's own (4.5)
     void commit();
 
     juce::String bandId(const char* base) const { return slot == 0 ? juce::String(base) : juce::String(base) + FreeLfoProcessor::bandSuffix(slot - 1); }

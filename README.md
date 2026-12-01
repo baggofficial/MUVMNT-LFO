@@ -27,8 +27,9 @@ A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhyth
 - **Presets:** 19 factory shapes, 8 all-band Multiband presets, your own saved presets, and copy / paste between plugin instances.
 - **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger. Plus Depth, Smooth and Offset.
 - **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave) or **Dynamic EQ** (zero latency), with a live spectrum behind the splits.
-- **Auto Curve:** turns your sidechain kick into an editable curve.
-- **Visual feedback:** input and output waveforms on the curve, the sidechain kick with clashes hatched, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
+- **Auto Curve:** turns your sidechain kick into an editable curve, with **Simple**, **Detailed** and, in Full Band, **Maximize**.
+- **Visual feedback:** input and output waveforms on the curve, the sidechain kick with hatching where it overlaps your sound, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
+- **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a whole-kick view in Multiband, and a button that hides the curve so you can see the audio.
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
 
 ## Install
@@ -66,7 +67,7 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | Double-click the first or last point | Toggle easy-ease (flat tangents) |
 | Drag a handle | Bend the curve; the opposite handle follows on smooth points |
 | Shift while dragging a handle | Break the handles apart |
-| Double-click a handle | Join the two handles again: the one you click stays, and the other lines up with it (as far as the graph allows) |
+| Double-click a handle | Join the two handles again: the one you click stays, and the other lines up with it (as far as the graph allows). A handle that has become too short to see comes back |
 | Option/Alt or Ctrl while dragging a handle | Snap the handle's tip to the grid |
 | Hold Option/Alt while dragging or adding a point | Snap to the grid (reversed if the **Snap** switch is on) |
 | Drag the number next to **Snap** | Set the number of grid lines (2 to 64) |
@@ -80,7 +81,11 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | Ctrl/Cmd-click or Alt-click a knob | Reset it |
 | **Note / Hz** switch (left of Rate) | Rate synced to the song, or in Hz. In Full Band, Hz mode adds a **MIDI retrigger** switch |
 | **•** / **3** (right of Rate, in Sync) | Dotted / triplet |
-| **Simple** / **Detailed** under Auto Curve | Make a curve from the sidechain kick |
+| **Simple** / **Detailed** / **Maximize** under Auto Curve | Make a curve from the sidechain kick (Maximize: Full Band only) |
+| Eye button (top bar) | Hide / show the curve. It keeps shaping the sound, and can't be edited while hidden |
+| **+** button (top bar) | Show the kick and the output added together |
+| Two-waves button (top bar) | Turn the red cancellation warning on or off |
+| Wave button beside **Audio view** (Multiband) | Show the whole kick instead of only the selected band's part |
 | **Full Band / Multiband** | One curve for the whole sound, or one per band |
 | Click the end-of-cycle meter | Show or hide the end-zone bar |
 | Small knobs under the meters | Input / output gain; double-click, Ctrl/Cmd-click or Alt-click resets to 0 dB, right-click for options |
@@ -100,9 +105,9 @@ The theme, frame rate and window size are remembered.
 
 1. Route your kick into the plugin's sidechain.
 2. Set **Rate** so one cycle holds one hit (usually 1/4 for a kick on every beat).
-3. While the project plays, press **Simple** or **Detailed**.
+3. While the project plays, press **Simple**, **Detailed** or **Maximize**.
 
-It reads the audio once, when you press: the last full cycle of the kick and, for Detailed, your sound's loudness over the last four cycles. It doesn't keep following the audio. It changes only the curve (in Multiband, only the selected band), and one undo brings the old one back. Treat the result as a starting point and adjust it by ear.
+It reads the audio once, when you press: the last full cycle of the kick and, for Detailed and Maximize, your sound over the last four cycles. It doesn't keep following the audio. It changes only the curve (in Multiband, only the selected band), and one undo brings the old one back. Treat the result as a starting point and adjust it by ear.
 
 | | Simple | Detailed |
 |---|---|---|
@@ -111,11 +116,27 @@ It reads the audio once, when you press: the last full cycle of the kick and, fo
 | Gives you | a predictable duck with plenty of room for the kick | more of your sound, mostly when it is plucked, rhythmic or fading in. With a steady, loud sound the two keep about the same amount |
 | Watch out for | ducking more than needed | it's fitted to the last four cycles, so press it again where the notes or rhythm change. It's also more detailed to edit by hand |
 
-- **Levels:** both duck fully at the kick's loudest moment (at Depth 1.000). Detailed measures the kick and your sound each against its own peak, so send levels don't matter; it assumes the two are about equally loud in your mix. If your sound is silent, it assumes full level. It compares peaks, not frequencies or perceived loudness, so it can't guarantee against clipping or masking.
-- **The end of the cycle:** both end with a short drop just before the loop point. If the kick is still ringing there, Detailed stays at the room it leaves instead of jumping to full first. If a sharp kick on the beat seems to start a few milliseconds early, Simple stays silent up to the loop point, while Detailed ends its drop right at it.
+- **Levels:** Simple and Detailed duck fully at the kick's loudest moment (at Depth 1.000). Detailed measures the kick and your sound each against its own peak, so send levels don't matter; it assumes the two are about equally loud in your mix. If your sound is silent, it assumes full level. It compares peaks, not frequencies or perceived loudness, so it can't guarantee against clipping or masking.
+- **The end of the cycle:** curves for a single hit end with a short drop just before the loop point. If the kick is still ringing there, Detailed stays at the room it leaves instead of jumping to full first. If a sharp kick on the beat seems to start a few milliseconds early, Simple stays silent up to the loop point, while Detailed ends its drop right at it.
 - **Other settings:** Depth, Smooth, Offset and Rate stay as they are. Lower Depth for gentler ducking, and remember that Smooth delays the shape.
 - **Long kicks and several hits (Detailed only):** it can handle kicks still ringing when the next one comes (many hard-techno kicks and 808s at fast tempos) and up to four hits per cycle. A kick that stays loud leaves little room, so your sound stays well down and rises late. With a kick on every beat, a 1/4 rate is still the most accurate.
+- **Window:** it only records while the plugin window is open.
 - **When it refuses:** it says why and changes nothing. Reasons include no sidechain, silence, less than a full cycle recorded since the window opened or the rate or offset changed, a hit still ringing at the loop point, too little kick in the selected band, or a signal that never fades enough or has more than one hit per cycle. Detailed accepts some of the last two (see above), but still refuses a kick that never dies down, a steady bass line, more than four hits, or hits too close together to follow with 16 points.
+
+### Maximize (Full Band)
+
+Detailed estimates the room from how loud each signal is. **Maximize** adds your kick and your sound sample by sample, so polarity, timing and phase count, and opens the curve as far as two limits allow:
+
+- **Peak:** the two added together should go no higher than the louder one does alone.
+- **Kick:** where the kick is clearly sounding, adding your sound shouldn't take more than about 2 dB off it by cancelling.
+
+It stays fully ducked for the first 30 ms of the hit, and after that the curve only rises until the drop at the end of the cycle.
+
+- **It doesn't always keep more than Detailed.** In most of the test signals it did; with some, including a bass that lines up differently with every kick, it kept less. Compare them by ear.
+- **A boxy shape** (a low shelf, then a steep rise) usually means your sound is cancelling the kick. If reversing the input would let the curve open clearly further, a tip suggests switching **Ø IN**: switch it, let a few beats play and press **Maximize** again. It never switches it for you.
+- **Long kicks and several hits:** when it can't shape these itself, it uses Detailed's method and says so.
+- **Press it again** after changing the notes, levels, kick timing or polarity, once a few beats have played.
+- **Limits:** it hears the two as they reach the plugin, in mono. It doesn't allow for Smooth, and below full Depth your sound may not be ducked far enough to stay within the peak limit. Later changes in your mix aren't included, so check your meters and use your ears.
 
 </details>
 
@@ -137,7 +158,11 @@ It reads the audio once, when you press: the last full cycle of the kick and, fo
 <summary><b>Waveforms, meters and gain</b></summary>
 
 - **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Audio view** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
-- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud, the stretch is **hatched**. It compares each signal's loudness over time, against its own peak. In Multiband each band is compared with the matching part of the kick.
+- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud, the stretch is **hatched**. It compares each signal's loudness over time, against its own peak. In Multiband each band is compared with the matching part of the kick; the wave button beside **Audio view** draws the whole kick instead, which changes only the outline.
+- **Red hatching (cancelling):** off until you switch on the phase warning button in the top bar. It marks where adding the kick to the plugin's output makes it clearly weaker (at least 2 dB) than the louder of the two alone. Polarity, timing and phase count here, at the levels that reach the plugin, and red replaces gold. In Multiband it checks the whole output against the whole kick, so it can come from a band other than the one shown, and appear without gold.
+- **Kick + output:** the **+** button shows one waveform: the plugin's output and the sidechain added together, as mono, as they reach the plugin. In Multiband that is the whole output and the whole kick. Red lines above and below the graph mark where the sum goes past full scale; that doesn't necessarily mean your final mix clips.
+- **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
+- **While stopped:** when your DAW stops, the graph keeps what was recorded with the window open. Sounds you preview while stopped are still shaped, but the graph doesn't move.
 - **End-of-cycle meter:** shows where the output waveform is when the curve drops; the large arrow is the newest cycle. Near the centre is safe. Yellow, orange or red means the wave is still swinging, which can click: duck harder at the end, ease the fall or add some Smooth. Click it for an **end-zone bar** showing the range over the last 4% of the cycle. In Multiband it follows the selected band.
 - **IN / OUT meters:** peak meters up to 0 dB in Full Band and +6 dB in Multiband, where adding bands and boosting them can go over. The red lamp lights for two seconds on any peak above 0 dBFS.
 - **Gain knobs:** -24 to +24 dB. Input gain comes before everything else; output gain comes before the clipper.
@@ -217,6 +242,8 @@ Audio processing is light: on an Apple Silicon Mac at 48 kHz, Full Band uses abo
 | Multiband Dynamic EQ, editor open | 0.16% | 0.17% | 0.33% | 0.63% |
 | Bypassed | ~0% | ~0% | ~0% | ~0% |
 
+These figures were measured without the newer graph and Maximize recording that runs while the window is open **with a sidechain connected**. In a separate test of Full Band in that state (48 kHz, 512-sample blocks, Apple M1 Pro), all audio processing used about 0.16% of one core.
+
 32-sample blocks cost more, up to about 45% extra in the lightest modes. These figures come from one machine and will differ on yours.
 
 **The open window:** on an Apple M1 Pro with audio running, a test program showing it at the default size used about **24% of one core in Full Band** and **30% in 3-band Multiband** at 60 fps, or about 15 to 16% and 24% at 30 fps (whole process, audio included; two runs each, with other programs running). Closing the window removes this cost. It has **not been measured on Windows**, which draws differently.
@@ -229,8 +256,8 @@ Audio processing is light: on an Apple Silicon Mac at 48 kHz, Full Band uses abo
 
 - **Tested by hand primarily in FL Studio on Windows 10,** and a bit in FL Studio on an Apple Silicon Mac. Intel Macs and other DAWs (such as Ableton, Reaper and Bitwig) have not been tried by hand.
 - **The sidechain doesn't trigger the LFO.** It is only shown and read by Auto Curve. The LFO follows the host tempo, or MIDI in Hz mode.
-- **Auto Curve only knows recent audio** (one cycle of the kick, four of your sound for Detailed), and Simple only handles one fading hit per cycle.
-- **The overlap hatching is a guide.** It doesn't compare frequencies in Full Band or how loud the two are in your mix, and it gets patchier with low notes at very short cycles.
+- **Auto Curve only knows recent audio** (one cycle of the kick, four of your sound for Detailed and Maximize), and Simple only handles one fading hit per cycle. Maximize works in Full Band only.
+- **The hatching is a guide.** The gold overlap doesn't compare frequencies in Full Band or how loud the two are in your mix, and gets patchier with low notes at very short cycles. The red marker looks at the whole signal as mono, at the plugin: it can miss cancellation at one frequency that louder sound covers, or in stereo, and can't see later changes in your mix. Trust your ears.
 - **Structural switches dip the audio** for about 8 ms: tab, Multiband type, band count and slopes.
 - **Bypass stops the LFO.** In Hz mode its phase pauses; in Sync it stays on the beat.
 - **Not built yet:** a full preset browser (folders, rename), copying whole Multiband setups, audio or envelope triggering, and AU, AAX or CLAP.
@@ -271,7 +298,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **263 audio checks:** null and silence, both Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, bypass, gain, polarity, clipper, meters, Auto Curve, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **331 audio checks:** null and silence, both Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
@@ -316,7 +343,8 @@ Source/
   BrandMark.h           the MUVMNT LFO name in the top left (placeholder until the final wordmark)
   KickToCurve.h         "curve from kick": the sidechain analysis (no JUCE; unit-testable)
   SavedText.h           checks saved project text before JUCE reads it (no JUCE; unit-testable)
-  Overlap.h             where the kick and the output compete, for the hatching (no JUCE; unit-testable)
+  Overlap.h             where the kick and the output compete or cancel, for the hatching (no JUCE; unit-testable)
+  Headroom.h            how far Maximize may open the curve (no JUCE)
   Spectrum.h            FFT analyser for the live spectrum (no JUCE; allocation-free)
   PluginEditor.*        the window: top bar, Full Band / Multiband selector, knobs
   EnvelopeEditor.*      the curve editor (points, handles, snapping, drawing)

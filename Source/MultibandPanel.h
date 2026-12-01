@@ -107,6 +107,28 @@ public:
     }
 };
 
+// Switches the sidechain outline in Multiband between the selected band's part of the kick and the whole kick. The icon
+// is a kick: a wave that swings wide and dies away. Lit in the kick's gold when the whole kick is shown.
+class FullKickButton : public ViewToggle
+{
+public:
+    FullKickButton() : ViewToggle("whole kick", "Whole kick: show your sidechain kick unfiltered, instead of only the selected band's part. "
+                                                "Only changes the picture.") {}
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool) override
+    {
+        const float left = c.x - 7.5f;
+        juce::Path wave;
+        wave.startNewSubPath(left, c.y);
+        for (int i = 1; i <= 60; ++i)
+        {
+            const float t = (float) i / 60.f;
+            wave.lineTo(left + 15.f * t, c.y - 7.f * (1.f - 0.85f * t) * std::sin(t * juce::MathConstants<float>::twoPi * 2.5f));
+        }
+        g.strokePath(wave, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+};
+
 class MultibandPanel : public juce::Component, private juce::Timer
 {
 public:
@@ -141,6 +163,7 @@ private:
     // Every control must be declared before the attachments below: members are destroyed in reverse order, and an
     // attachment lets go of its control as it dies, so the control has to be alive until then.
     LinkButton linkDepthBtn, linkSmoothBtn, linkOffsetBtn;   // sit beside the knobs: all bands follow one value
+    FullKickButton fullKickBtn;   // beside Audio View
     void timerCallback() override;
     int signature() const;
     void copyToLinkSource(const char* base, const char* linkId); // turning a link on: the shown band's value goes to every band

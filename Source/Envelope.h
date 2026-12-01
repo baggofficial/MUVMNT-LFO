@@ -128,14 +128,15 @@ public:
     }
 
     // Make a point's two handles a smooth pair again: one of them (keepOut says which) stays exactly where it is drawn,
-    // the other is turned to point away from it and keeps its own drawn length.
-    void rejoinHandles(size_t i, bool keepOut)
+    // the other is turned to point away from it and keeps its own drawn length. 'matchLength' gives it the kept one's
+    // length instead: for a handle too short to be seen (the editor decides that), which would otherwise stay lost.
+    void rejoinHandles(size_t i, bool keepOut, bool matchLength = false)
     {
         if (i == 0 || i + 1 >= points.size()) return;
         const auto in = inHandle(i), out = outHandle(i); // as drawn, including handles that were never set
         auto& p = points[i];
         const auto kept = keepOut ? out : in, other = keepOut ? in : out;
-        const float length = std::hypot(other.first - p.x, other.second - p.y);
+        const float length = matchLength ? 0.f : std::hypot(other.first - p.x, other.second - p.y);
         (keepOut ? p.outDx : p.inDx) = kept.first - p.x;
         (keepOut ? p.outDy : p.inDy) = kept.second - p.y;
         mirrorHandle(i, keepOut, length);

@@ -326,6 +326,13 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
     constexpr float outputStrength = 0.82f; // clearly visible, but behind the curve you edit
     const float waveOpacity = proc.apvts.getRawParameterValue("waveOpacity")->load();
     if (waveOpacity < 0.01f) return;
+    const bool wantCombined = proc.showCombined.load(std::memory_order_relaxed);
+    if (wantCombined && proc.sidechainActive.load())
+    {
+        drawCombined(g, waveOpacity);
+        return;
+    }
+    if (wantCombined) drawViewLabel(g, "Kick + output needs a kick in the sidechain");
     const auto in = slot > 0 ? theme::bandColour(slot - 1) : (theme::dark ? juce::Colours::white : juce::Colours::black);
     const auto out = slot > 0 ? theme::bandColour(slot - 1) : theme::accent;
     const auto& mnArr = slot > 0 ? proc.bwMin[(size_t) slot - 1] : proc.waveMin;
@@ -346,9 +353,20 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
     if (proc.sidechainActive.load())
     {
         // The sidechain signal (the kick routed in from another channel), and where it fights with the output
-        const auto& scMn = slot > 0 ? proc.bandScMin[(size_t) slot - 1] : proc.scMin;
-        const auto& scMx = slot > 0 ? proc.bandScMax[(size_t) slot - 1] : proc.scMax;
-        drawOverlap(g, mnArr, mxArr, scMn, scMx, waveOpacity);
+        const auto& partMn = slot > 0 ? proc.bandScMin[(size_t) slot - 1] : proc.scMin;
+        const auto& partMx = slot > 0 ? proc.bandScMax[(size_t) slot - 1] : proc.scMax;
+        // gold: both loud (always compared band with band). Red: the finished output and the kick cancel.
+        bool cancelling[FreeLfoProcessor::waveBins];
+        const bool anyCancel = findCancel(cancelling);
+        drawOverlap(g, mnArr, mxArr, partMn, partMx, cancelling, waveOpacity);
+        if (anyCancel)
+            hatch(g, cancelling, theme::levelOver.withAlpha(0.2f * juce::jmax(0.3f, waveOpacity)),
+                  theme::levelOver.withAlpha(0.8f * juce::jmax(0.4f, waveOpacity)));
+
+        // In Multiband the outline is the band's part of the kick, or the whole kick if asked for
+        const bool whole = slot > 0 && proc.showFullKick.load(std::memory_order_relaxed);
+        const auto& scMn = whole ? proc.fullScMin[(size_t) slot - 1] : partMn;
+        const auto& scMx = whole ? proc.fullScMax[(size_t) slot - 1] : partMx;
 
         constexpr int bins = FreeLfoProcessor::waveBins;
         juce::Path w;
@@ -375,14 +393,77 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
     }
 }
 
+// "Kick + output": the two added together, alone on the graph, always at the same scale as everything else (a view that
+// resized itself to the loudest slice would bounce from cycle to cycle). A sum can pass full scale, where the graph ends:
+// it is cut off there, and drawOverEdges marks where.
+void EnvelopeEditor::drawCombined(juce::Graphics& g, float opacity)
+{
+    const auto& mn = proc.mixMin[(size_t) slot];
+    const auto& mx = proc.mixMax[(size_t) slot];
+    // coloured like the output usually is: the band's colour, or in Full Band the rainbow (by the incoming sound's pitch)
+    juce::FillType fill((slot > 0 ? theme::bandColour(slot - 1) : theme::accent).withAlpha(opacity * 0.9f));
+    if (slot == 0) rainbowFill(opacity * 0.9f, fill);
+    bool cancelling[FreeLfoProcessor::waveBins];
+    if (findCancel(cancelling)) // behind the waveform here: it is the thing being looked at
+        hatch(g, cancelling, theme::levelOver.withAlpha(0.2f * juce::jmax(0.3f, opacity)),
+              theme::levelOver.withAlpha(0.65f * juce::jmax(0.4f, opacity)));
+    fillWavePath(g, mn, mx, nullptr, fill);
+    drawViewLabel(g, "KICK + OUTPUT");
+}
+
+// A red line along the top of the graph over every stretch where kick + output goes past +1 (full scale), and one along
+// the bottom where it goes past -1. Drawn over the curve and a little clear of its top and bottom positions, so a curve
+// at 100 % or 0 % cannot hide them.
+void EnvelopeEditor::drawOverEdges(juce::Graphics& g)
+{
+    if (! proc.showCombined.load(std::memory_order_relaxed) || ! proc.sidechainActive.load()
+        || proc.apvts.getRawParameterValue("waveOpacity")->load() < 0.01f)
+        return;
+    constexpr int bins = FreeLfoProcessor::waveBins;
+    const float top = toScreen(0.f, 1.f).y, bottom = toScreen(0.f, 0.f).y;
+    g.setColour(theme::levelOver);
+    // A loud stretch goes over once per swing of the wave: gaps up to a swing long (as in the overlap marker) are joined,
+    // so it reads as one area rather than a row of dots
+    const int join = 2 * overlap::radiusFor(cycleSecs());
+    auto edge = [&](const std::array<std::atomic<float>, bins>& values, float sign, float y) {
+        auto line = [&](int from, int to) {
+            const float x0 = toScreen((float) from / bins, 0.f).x, x1 = toScreen((float) to / bins, 0.f).x;
+            g.fillRect(x0, y, juce::jmax(6.f, x1 - x0), 3.f);
+        };
+        int from = -1, to = -1; // the stretch being gathered: first slice over, and one past the last
+        for (int i = 0; i < bins; ++i)
+        {
+            if (! (sign * values[(size_t) i].load(std::memory_order_relaxed) > FreeLfoProcessor::overLevel)) continue;
+            if (from >= 0 && i - to > join) { line(from, to); from = -1; }
+            if (from < 0) from = i;
+            to = i + 1;
+        }
+        if (from >= 0) line(from, to);
+    };
+    edge(proc.mixMax[(size_t) slot], 1.f, top - 7.f);
+    edge(proc.mixMin[(size_t) slot], -1.f, bottom + 3.f);   // between the curve at 0 % and the note values
+}
+
+void EnvelopeEditor::drawViewLabel(juce::Graphics& g, const juce::String& text)
+{
+    const auto plot = plotBounds();
+    const auto box = juce::Rectangle<float>(plot.getX() + 5.f, plot.getBottom() - 30.f, juce::jmin(300.f, plot.getWidth() - 10.f), 15.f);
+    g.setFont(fonts::semibold(theme::type::axis));
+    g.setColour(theme::bg.withAlpha(0.75f));
+    g.fillRoundedRectangle(box.withWidth(juce::GlyphArrangement::getStringWidth(fonts::semibold(theme::type::axis), text) + 10.f), 3.f);
+    g.setColour(theme::text.withAlpha(0.85f));
+    g.drawText(text, box.withTrimmedLeft(5.f), juce::Justification::centredLeft, false);
+}
+
 // Where the sidechain signal (the kick) and the plugin's output are both loud at the same position in the cycle: hatched
 // in the kick's colour (see Overlap.h for how "loud" is judged). Each is measured against its own peak, so it does not
 // depend on levels; the output is what is left after the ducking, so a spot where the curve really ducks under the kick
-// is not marked. In Multiband each band is compared with the same band of the kick.
+// is not marked. In Multiband each band is compared with the same band of the kick. Where the two cancel, the red
+// hatching takes its place (see findCancel).
 void EnvelopeEditor::drawOverlap(juce::Graphics& g, const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mnArr,
                                  const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mxArr,
                                  const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMn,
-                                 const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMx, float opacity)
+                                 const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMx, const bool* cancelling, float opacity)
 {
     constexpr int bins = FreeLfoProcessor::waveBins;
     static_assert(bins == overlap::bins, "the marker works on the scope's slices");
@@ -394,19 +475,44 @@ void EnvelopeEditor::drawOverlap(juce::Graphics& g, const std::array<std::atomic
     }
     bool marked[bins];
     if (! overlap::mark(kick, sound, outGain, cycleSecs(), marked)) return;
-
-    const float top = toScreen(0.f, 1.f).y, bottom = toScreen(0.f, 0.f).y;
+    for (int i = 0; i < bins; ++i) marked[i] = marked[i] && ! cancelling[i];   // red takes over from gold
     const auto ink = theme::dark ? juce::Colours::white : juce::Colours::black;
+    hatch(g, marked, theme::amber.withAlpha(0.14f * juce::jmax(0.3f, opacity)), ink.withAlpha(0.28f * juce::jmax(0.4f, opacity)));
+}
+
+bool EnvelopeEditor::findCancel(bool* marked) const
+{
+    constexpr int bins = FreeLfoProcessor::waveBins;
+    if (! proc.showCancel.load(std::memory_order_relaxed)) // switched off: nothing is red, and the gold stays whole
+    {
+        std::fill(marked, marked + bins, false);
+        return false;
+    }
+    float out[bins], kick[bins], sum[bins];
+    for (int i = 0; i < bins; ++i)
+    {
+        out[i] = proc.mixOutPower[(size_t) slot][(size_t) i].load(std::memory_order_relaxed);
+        kick[i] = proc.mixKickPower[(size_t) slot][(size_t) i].load(std::memory_order_relaxed);
+        sum[i] = proc.mixSumPower[(size_t) slot][(size_t) i].load(std::memory_order_relaxed);
+    }
+    return overlap::markCancel(out, kick, sum, cycleSecs(), marked);
+}
+
+// Diagonal hatching over every marked stretch, the height of the graph
+void EnvelopeEditor::hatch(juce::Graphics& g, const bool* marked, juce::Colour wash, juce::Colour lines)
+{
+    constexpr int bins = FreeLfoProcessor::waveBins;
+    const float top = toScreen(0.f, 1.f).y, bottom = toScreen(0.f, 0.f).y;
     int runStart = -1;
     auto flush = [&](int endBin) {
         if (runStart < 0) return;
         const float x0 = toScreen((float) runStart / (bins - 1), 0.f).x, x1 = toScreen((float) endBin / (bins - 1), 0.f).x;
         const auto r = juce::Rectangle<float>(x0, top, juce::jmax(2.f, x1 - x0), bottom - top);
-        g.setColour(theme::amber.withAlpha(0.14f * juce::jmax(0.3f, opacity)));
+        g.setColour(wash);
         g.fillRect(r);
         g.saveState();
         g.reduceClipRegion(r.toNearestInt());
-        g.setColour(ink.withAlpha(0.28f * juce::jmax(0.4f, opacity)));
+        g.setColour(lines);
         for (float x = r.getX() - r.getHeight(); x < r.getRight(); x += 7.f)   // diagonal hatching
             g.drawLine(x, r.getBottom(), x + r.getHeight(), r.getY(), 1.f);
         g.restoreState();
@@ -603,6 +709,10 @@ size_t EnvelopeEditor::computeKey() const
     }
     mix(bezierMode() ? 1.f : 0.f);
     mix(proc.sidechainActive.load() ? 1.f : 0.f);
+    mix(slot > 0 && proc.showFullKick.load() ? 1.f : 0.f);   // a held graph must redraw when the kick view is switched
+    mix(proc.showCombined.load() ? 1.f : 0.f);
+    mix(proc.showCancel.load() ? 1.f : 0.f);
+    mix(proc.hideCurve.load() ? 1.f : 0.f);
     return h;
 }
 
@@ -678,7 +788,8 @@ void EnvelopeEditor::paint(juce::Graphics& g)
     g.drawImageTransformed(gridImg, unscale);
     drawWaveforms(g);
     g.setColour(juce::Colours::black); // drawImage uses the current colour's alpha as the image's opacity: the scope must not dim the curve
-    g.drawImageTransformed(curveImg, unscale);
+    if (! proc.hideCurve.load()) g.drawImageTransformed(curveImg, unscale); // (still rendered: it works out the gain the waveform uses)
+    drawOverEdges(g);
 
     // playhead: just a thin line (nothing else is redrawn per frame)
     const float phase = predictedPhase();
@@ -704,6 +815,12 @@ void EnvelopeEditor::paint(juce::Graphics& g)
 void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
+    if (proc.hideCurve.load()) // nothing that can't be seen can be edited
+    {
+        dragKind = 0; dragPoint = -1; dragSeg = -1; haveGestureStart = false;
+        showNote("The curve is hidden. Press the eye button in the top bar to edit it.");
+        return;
+    }
     gestureStart = proc.captureUndoState(); haveGestureStart = true; gestureRecorded = false;
     env = proc.getEnvelope(slot);
     if (selected >= (int) env.points.size()) selected = -1;
@@ -752,6 +869,7 @@ void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
 
 void EnvelopeEditor::mouseDrag(const juce::MouseEvent& e)
 {
+    if (proc.hideCurve.load()) return;
     if (dragPoint >= 0)
     {
         auto n = toNorm(e.position);
@@ -831,11 +949,13 @@ void EnvelopeEditor::mouseUp(const juce::MouseEvent&) { haveGestureStart = false
 
 void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
+    if (proc.hideCurve.load()) return;
     env = proc.getEnvelope(slot);
     const int hit = hitPoint(e.position);
     const int seg = bezierMode() ? -1 : hitSegment(e.position);
 
-    // Double-click a handle: join the point's two handles again. The clicked one stays, the other lines up with it.
+    // Double-click a handle: join the point's two handles again. The clicked one stays, the other lines up with it,
+    // and one that had become too short to see comes back.
     // A short handle sits within reach of its point, so it only counts when the click is nearer the handle.
     const auto handle = controlsHidden ? std::pair<int, int> { -1, 0 } : hitHandle(e.position);
     if (handle.first >= 0
@@ -847,7 +967,18 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
         if (i > 0 && i < (int) env.points.size() - 1) // the first and last points only have one handle
         {
             const auto before = env.serialize();
-            env.rejoinHandles((size_t) i, handle.second == 2);
+            // A handle that short hides under its point: bring it back at the clicked one's length, not its own
+            const bool keepOut = handle.second == 2;
+            const auto origin = toScreen(env.points[(size_t) i].x, env.points[(size_t) i].y);
+            auto hidden = [&] { return handleScreen(i, keepOut ? 1 : 2).getDistanceFrom(origin) < hiddenHandle; };
+            const bool wasHidden = hidden();
+            env.rejoinHandles((size_t) i, keepOut, wasHidden);
+            if (wasHidden && hidden())
+            {   // a neighbour so close that no handle fits in line: the standard one, a third of the way to it, can be seen
+                auto& p = env.points[(size_t) i];
+                (keepOut ? p.inDx : p.outDx) = 0.f;
+                (keepOut ? p.inDy : p.outDy) = 0.f;
+            }
             for (int s : { i - 1, i }) { env.points[(size_t) s].bend = 0.f; env.points[(size_t) s].bendX = 0.5f; }
             if (env.serialize() != before) commit(); // nothing to undo if they were already joined
         }

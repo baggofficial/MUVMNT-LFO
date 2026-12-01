@@ -766,6 +766,15 @@ int main()
         assert(n.serialize() == text);
     }
 
+    {
+        // a handle collapsed to almost nothing: asked to match, it comes back as long as the kept one, in line
+        Envelope m;
+        m.points = { { 0.f, 0.f }, { 0.5f, 0.5f, -0.001f, -0.001f, 0.15f, 0.05f }, { 1.f, 0.f } };
+        m.rejoinHandles(1, true, true);
+        const auto& q = m.points[1];
+        assert(near(q.outDx, 0.15f, 1e-5f) && near(q.outDy, 0.05f, 1e-5f) && near(q.inDx, -0.15f, 1e-5f) && near(q.inDy, -0.05f, 1e-5f));
+    }
+
     std::puts("envelope tests passed");
     return 0;
 }
