@@ -16,7 +16,7 @@ Made by [**BAGG**](#about-bagg)
 
 ### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.4-beta/MUVMNT-LFO-v0.1.4-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.4-beta/MUVMNT-LFO-v0.1.4-beta-macos-vst3.zip)
 
-Version 0.1.4 beta. Click your system to download the plugin, then follow [Install](#install). You don't need the green **Code** button or any "Source code" file. For other versions, open [Releases](https://github.com/baggofficial/MUVMNT-LFO/releases) and look under **Assets**.
+Version 0.1.4 beta. Click your system to download the plugin, then follow [Install](#install). For other versions, open [Releases](https://github.com/baggofficial/MUVMNT-LFO/releases) and look under **Assets**.
 
 ![Full Band: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
 
