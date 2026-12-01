@@ -46,6 +46,7 @@ Version 0.1.4 beta. Click your system to download the plugin, then follow [Insta
 - **Auto Curve:** turns your sidechain kick into an editable curve, with **Simple**, **Detailed** and, in Full Band, **Maximize**.
 - **Visual feedback:** input and output waveforms on the curve, the sidechain kick with hatching where it overlaps your sound, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
 - **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a choice of how the kick is drawn (including the whole kick in Multiband, or not at all), and a button that hides the curve so you can see the audio.
+- **Latency:** none is added or reported. Crossover mode shifts phase near its splits, but delays nothing (see [the trade-offs](#which-mode-should-i-use)).
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
 
 ## Install
@@ -76,6 +77,8 @@ Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX a
 2. Add **MUVMNT LFO** to the bass track.
 3. In the plugin's wrapper settings, open **Processing**. Under **Connections**, set **2. Sidechain** to your kick, and check that the dot beside it is lit.
 4. Press play with the plugin window open. Your kick appears on the graph in gold.
+
+In other DAWs, route your kick into the plugin's sidechain input in the same way. Only FL Studio has been tried by hand.
 
 The sidechain only shows your kick and feeds **Auto Curve**. It doesn't start the curve: that follows your DAW's tempo.
 
@@ -187,9 +190,9 @@ It stays fully ducked for the first 30 ms of the hit, and after that the curve o
 <summary><b>Waveforms, meters and gain</b></summary>
 
 - **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Audio view** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
-- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud, the stretch is **hatched**. It compares each signal's loudness over time, against its own peak. In Multiband each band is compared with the matching part of the kick; the kick button in the top bar can draw the whole kick instead (which changes only the outline) or hide it. Hiding it also hides the gold hatching, in either tab; the red warning has its own button. The outline fades out where the kick is silent.
-- **Red hatching (cancelling):** off until you switch on the phase warning button in the top bar. It marks where adding the kick to the plugin's output makes it clearly weaker (at least 2 dB) than the louder of the two alone. Polarity, timing and phase count here, at the levels that reach the plugin, and red replaces gold. In Multiband it checks the whole output against the whole kick, so it can come from a band other than the one shown, and appear without gold.
-- **Kick + output:** the **+** button (its name shows on the graph for two seconds) shows one waveform: the plugin's output and the sidechain added together, as mono, as they reach the plugin. In Multiband that is the whole output and the whole kick. Red lines above and below the graph mark where the sum goes past full scale; that doesn't necessarily mean your final mix clips.
+- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud (each measured against its own peak), the stretch is **hatched**. In Multiband each band is compared with the matching part of the kick. The kick button in the top bar can draw the whole kick instead (which changes only the outline) or hide it, and hiding it also hides the gold hatching. The outline fades out where the kick is silent.
+- **Red hatching (cancelling):** off until you switch on the phase warning button. It marks where adding the kick to the output makes the sum at least 2 dB weaker than the louder of the two alone, so polarity, timing and phase count. Red replaces gold. In Multiband it compares the whole output with the whole kick, so it can come from a band other than the one shown.
+- **Kick + output:** the **+** button shows the output and the sidechain added together, as mono, as they reach the plugin (in Multiband, the whole output and the whole kick). Red lines above and below the graph mark where the sum goes past full scale. That doesn't necessarily mean your final mix clips.
 - **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
 - **While stopped:** when your DAW stops, the graph keeps what was recorded with the window open. Sounds you preview while stopped are still shaped, but the graph doesn't move.
 - **End-of-cycle meter:** shows where the output waveform is when the curve drops; the large arrow is the newest cycle. Near the centre is safe. Yellow, orange or red means the wave is still swinging, which can click: duck harder at the end, ease the fall or add some Smooth. Click it for an **end-zone bar** showing the range over the last 4% of the cycle. In Multiband it follows the selected band.
@@ -271,7 +274,7 @@ Audio processing is light: on an Apple Silicon Mac at 48 kHz, Full Band uses abo
 | Multiband Dynamic EQ, editor open | 0.16% | 0.17% | 0.33% | 0.63% |
 | Bypassed | ~0% | ~0% | ~0% | ~0% |
 
-These figures were measured without the newer graph and Maximize recording that runs while the window is open **with a sidechain connected**. In a separate test of Full Band in that state (48 kHz, 512-sample blocks, Apple M1 Pro), all audio processing used about 0.16% of one core.
+The table leaves out the extra recording that runs while the window is open **with a sidechain connected** (the kick views and Maximize). In a separate test of Full Band in that state (48 kHz, 512-sample blocks, Apple M1 Pro), all audio processing used about 0.16% of one core.
 
 32-sample blocks cost more, up to about 45% extra in the lightest modes. These figures come from one machine and will differ on yours.
 
@@ -281,15 +284,40 @@ These figures were measured without the newer graph and Maximize recording that 
 
 </details>
 
+## Troubleshooting
+
+| Problem | Try |
+|---|---|
+| The plugin isn't in my DAW | Copy the whole `MUVMNT LFO.vst3` folder (Windows) or file (macOS) to the VST3 folder in [Install](#install), then rescan. In FL Studio: **Options > Manage plugins > Find installed plugins** |
+| macOS says the plugin can't be opened or is damaged | Run the `xattr` command in [Install](#install), then rescan |
+| The kick doesn't show up | Check the [sidechain steps](#sidechain-your-kick-fl-studio): the dot beside the sidechain input must be lit, the project must be playing, and the plugin window must be open |
+| Auto Curve says it can't make a curve | The message says why. See **When it refuses** under Auto Curve in [Using it](#using-it) |
+| The graph doesn't move | It only records while the window is open, and it holds the last picture when your DAW is stopped |
+| The sound clicks | Ease the steep part of the curve or add some Smooth |
+| The peaks got higher in Multiband | Normal with Crossover, see [the trade-offs](#which-mode-should-i-use). Lower OUT or use the Clipper |
+
+## Report a bug or suggest something
+
+Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps to include:
+
+- the release name you downloaded, such as `v0.1.4-beta` (the plugin itself reports 0.1.0 until the next release)
+- your DAW and its version, and Windows or macOS
+- what you did, what you expected and what happened instead
+- a screenshot of the plugin, if it's about what you see
+
 ## Known limitations
 
 - **Tested by hand primarily in FL Studio on Windows 10,** and a bit in FL Studio on an Apple Silicon Mac. Intel Macs and other DAWs (such as Ableton, Reaper and Bitwig) have not been tried by hand.
-- **The sidechain doesn't trigger the LFO.** It is only shown and read by Auto Curve. The LFO follows the host tempo, or MIDI in Hz mode.
+- **The sidechain doesn't trigger the LFO.** It is only shown and read by Auto Curve. The LFO follows the host tempo, or MIDI in Hz mode (triggering is planned, see below).
 - **Auto Curve only knows recent audio** (one cycle of the kick, four of your sound for Detailed and Maximize), and Simple only handles one fading hit per cycle. Maximize works in Full Band only.
 - **The hatching is a guide.** The gold overlap doesn't compare frequencies in Full Band or how loud the two are in your mix, and gets patchier with low notes at very short cycles. The red marker looks at the whole signal as mono, at the plugin: it can miss cancellation at one frequency that louder sound covers, or in stereo, and can't see later changes in your mix. Trust your ears.
 - **Structural switches dip the audio** for about 8 ms: tab, Multiband type, band count and slopes.
 - **Bypass stops the LFO.** In Hz mode its phase pauses; in Sync it stays on the beat.
-- **Not built yet:** a full preset browser (folders, rename), copying whole Multiband setups, audio or envelope triggering, and AU, AAX or CLAP.
+- **Not built yet:** a full preset browser (folders, rename), copying whole Multiband setups, and AU, AAX or CLAP.
+
+### Planned
+
+Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [triggering the curve from ghost notes or audio](https://github.com/baggofficial/MUVMNT-LFO/issues/1), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
 
 ## For developers
 
