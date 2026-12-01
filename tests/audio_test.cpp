@@ -1693,15 +1693,18 @@ static void testScopeFreeze()
         Rig a, b;
         a.p.showFullKick.store(true);
         a.p.hideKick.store(true);
+        a.p.hidePlayhead.store(true);
         juce::MemoryBlock saved;
         a.p.getStateInformation(saved);
         b.p.setStateInformation(saved.getData(), (int) saved.getSize());
-        const bool on = b.p.showFullKick.load() && b.p.hideKick.load();
+        const bool on = b.p.showFullKick.load() && b.p.hideKick.load() && b.p.hidePlayhead.load();
         a.p.showFullKick.store(false);
         a.p.hideKick.store(false);
+        a.p.hidePlayhead.store(false);
         a.p.getStateInformation(saved);
         b.p.setStateInformation(saved.getData(), (int) saved.getSize());
-        check(on && ! b.p.showFullKick.load() && ! b.p.hideKick.load(), "how the kick is drawn (whole, hidden) is saved with the project");
+        check(on && ! b.p.showFullKick.load() && ! b.p.hideKick.load() && ! b.p.hidePlayhead.load(),
+              "how the kick is drawn (whole, hidden) and the hidden playhead are saved with the project");
     }
     const Sig tone = [] { Sig s(48000); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.5f * (float) std::sin(0.05 * (double) i); return s; }();
     const Stereo loud { tone, tone }, quiet { Sig(48000), Sig(48000) };

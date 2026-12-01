@@ -94,8 +94,9 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | Shift while dragging a handle | Break the handles apart |
 | Double-click a handle | Join the two handles again: the one you click stays, and the other lines up with it (as far as the graph allows). A handle that has become too short to see comes back |
 | Option/Alt or Ctrl while dragging a handle | Snap the handle's tip to the grid |
-| Hold Option/Alt while dragging or adding a point | Snap to the grid (reversed if the **Snap** switch is on) |
-| Drag the number next to **Snap** | Set the number of grid lines (2 to 64) |
+| Hold Option/Alt while dragging or adding a point | Snap to the grid (reversed if the **Snap** button is on) |
+| Magnet button (top bar) | **Snap** to the grid, on or off |
+| Drag the number next to the magnet | Set the number of grid lines (2 to 64) |
 | Click empty space / click the curve | Hide / show all points and handles |
 | **Bezier handles** switch | Switch between handles and Simple mode (the curve is converted) |
 | Drag a diamond (Simple mode) | Bend that segment; double-click to straighten |
@@ -108,6 +109,7 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | **•** / **3** (right of Rate, in Sync) | Dotted / triplet |
 | **Simple** / **Detailed** / **Maximize** under Auto Curve | Make a curve from the sidechain kick (Maximize: Full Band only) |
 | Eye button (top bar) | Hide / show the curve. It keeps shaping the sound, and can't be edited while hidden |
+| Playhead button (top bar) | Hide / show the line that moves across the graph |
 | **+** button (top bar) | Show the kick and the output added together |
 | Two-waves button (top bar) | Turn the red cancellation warning on or off |
 | Kick-wave button (top bar) | How the sidechain kick is drawn: in Multiband the selected band's part, the whole kick or hidden; in Full Band shown or hidden |

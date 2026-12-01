@@ -97,7 +97,7 @@ public:
         setTooltip(which == Kind::detailed ? "Detailed: more points. Uses your kick and your sound to keep more of your sound."
                    : which == Kind::simple ? "Simple: a few points. Gives your kick plenty of room."
                                            : "Maximize (Full Band): opens as far as it can while your sound and kick added together stay "
-                                             "about as high as the louder one alone, without taking much off the kick. Listen to check.");
+                                             "about as high as the louder one alone, without taking much off the kick.");
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
 
@@ -376,6 +376,44 @@ private:
 
     View view = View::shown;
     bool multi = false;
+};
+
+// Snap to the grid: a horseshoe magnet, lit while snapping is on
+class SnapButton : public ViewToggle
+{
+public:
+    SnapButton() : ViewToggle("snap", "Snap to grid. Holding Option / Alt while you drag does the opposite.") {}
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool) override
+    {
+        juce::Path magnet; // an upright U: two legs joined by a half circle at the bottom
+        magnet.startNewSubPath(c.x - 4.5f, c.y - 6.f);
+        magnet.lineTo(c.x - 4.5f, c.y + 1.f);
+        magnet.addCentredArc(c.x, c.y + 1.f, 4.5f, 4.5f, 0.f, juce::MathConstants<float>::pi * 1.5f, juce::MathConstants<float>::halfPi, false);
+        magnet.lineTo(c.x + 4.5f, c.y - 6.f);
+        g.strokePath(magnet, juce::PathStrokeType(3.f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+        g.saveState(); // a thin gap near each tip marks the magnet's poles
+        g.setColour(theme::panel);
+        for (float x : { -4.5f, 4.5f }) g.fillRect(c.x + x - 2.f, c.y - 3.4f, 4.f, 1.2f);
+        g.restoreState();
+    }
+};
+
+// Hide the playhead: a line with its marker on top, struck through while hidden
+class PlayheadButton : public ViewToggle
+{
+public:
+    PlayheadButton() : ViewToggle("hide playhead", "Hide the playhead, the line that moves across the graph, to see the waveform better. "
+                                                   "Only changes the picture.") {}
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool on) override
+    {
+        juce::Path marker;
+        marker.addTriangle(c.x - 4.f, c.y - 7.f, c.x + 4.f, c.y - 7.f, c.x, c.y - 2.f);
+        g.fillPath(marker);
+        g.fillRect(c.x - 0.75f, c.y - 3.f, 1.5f, 10.f);
+        if (on) g.drawLine(c.x - 6.f, c.y - 7.f, c.x + 6.f, c.y + 7.f, 1.6f);
+    }
 };
 
 // Hide the curve: an eye, struck through while the curve is hidden

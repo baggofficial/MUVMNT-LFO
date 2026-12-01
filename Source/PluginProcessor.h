@@ -112,6 +112,7 @@ public:
     std::array<std::array<std::atomic<float>, waveBins>, 3> fullScMin {}, fullScMax {};
     std::atomic<bool> showFullKick { false };   // Multiband: the whole kick instead of the band's part; saved with the project
     std::atomic<bool> hideKick { false };       // the kick is not drawn at all, in either tab; saved with the project
+    std::atomic<bool> hidePlayhead { false };   // the line sweeping across the graph is not drawn; saved with the project
     // The plugin's finished output plus the sidechain signal, added sample by sample (both as mono) and folded onto each
     // curve slot's cycle: where the two cancel, this is smaller than either. In Multiband that is the whole output and the
     // whole kick, on the band's cycle. Display only; recorded while the window is open and a sidechain is connected.

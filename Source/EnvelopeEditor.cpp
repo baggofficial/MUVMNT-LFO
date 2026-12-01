@@ -413,8 +413,10 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
         }
         const float left = toScreen(0.f, 0.5f).x, right = toScreen(1.f, 0.5f).x;
         auto faded = [&](juce::Colour colour) {
-            constexpr int stops = 128, per = bins / stops;
-            auto at = [&](int k) { return colour.withMultipliedAlpha(strength[juce::jlimit(0, bins - 1, k * per)]); };
+            // (spelled out from the class: Microsoft's compiler won't take the local constant as one in here)
+            static constexpr int stops = 128;
+            static constexpr int per = FreeLfoProcessor::waveBins / stops;
+            auto at = [&](int k) { return colour.withMultipliedAlpha(strength[juce::jlimit(0, FreeLfoProcessor::waveBins - 1, k * per)]); };
             juce::ColourGradient gradient(at(0), left, 0.f, colour.withMultipliedAlpha(strength[bins - 1]), right, 0.f, false);
             for (int k = 1; k < stops; ++k) gradient.addColour((double) k / stops, at(k));
             return gradient;
@@ -753,6 +755,7 @@ size_t EnvelopeEditor::computeKey() const
     mix(proc.sidechainActive.load() ? 1.f : 0.f);
     mix(slot > 0 && proc.showFullKick.load() ? 1.f : 0.f);   // a held graph must redraw when the kick view is switched
     mix(proc.hideKick.load() ? 1.f : 0.f);
+    mix(proc.hidePlayhead.load() ? 1.f : 0.f);
     mix(proc.showCombined.load() ? 1.f : 0.f);
     mix(proc.showCancel.load() ? 1.f : 0.f);
     mix(proc.hideCurve.load() ? 1.f : 0.f);
@@ -838,10 +841,13 @@ void EnvelopeEditor::paint(juce::Graphics& g)
     drawOverEdges(g);
 
     // playhead: just a thin line (nothing else is redrawn per frame)
-    const float phase = predictedPhase();
-    auto top = toScreen(phase, 1.f), bottom = toScreen(phase, 0.f);
-    g.setColour(theme::text.withAlpha(0.7f));
-    g.drawLine(top.x, top.y, bottom.x, bottom.y, 1.f);
+    if (! proc.hidePlayhead.load(std::memory_order_relaxed))
+    {
+        const float phase = predictedPhase();
+        auto top = toScreen(phase, 1.f), bottom = toScreen(phase, 0.f);
+        g.setColour(theme::text.withAlpha(0.7f));
+        g.drawLine(top.x, top.y, bottom.x, bottom.y, 1.f);
+    }
 
     noteDrawn = isShowingNote();
     if (noteDrawn)

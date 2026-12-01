@@ -47,7 +47,8 @@ private:
 
     SyncSwitch mode;               // beside the Rate knob
     Knob rate, depth, smooth, offset, wave;
-    juce::ToggleButton retrigger { "MIDI retrigger" }, snap { "Snap" };
+    juce::ToggleButton retrigger { "MIDI retrigger" };
+    SnapButton snap;
     BezierToggle bezier;
     PresetButton presetBtn;
     std::unique_ptr<juce::Component> presetPopup; // the open preset popup (a layer inside this window), if any
@@ -70,6 +71,7 @@ private:
     KickButton kickSafeBtn { KickButton::Kind::simple }, kickPreciseBtn { KickButton::Kind::detailed },
                kickMaxBtn { KickButton::Kind::maximize };   // beside the Waveform knob, in both tabs (Maximize: Full Band only)
     HideCurveButton hideCurveBtn;       // view switches in the second bar, left of the bezier handles
+    PlayheadButton playheadBtn;
     KickViewButton kickViewBtn;
     CombinedViewButton combinedBtn;
     CancelMarkButton cancelBtn;

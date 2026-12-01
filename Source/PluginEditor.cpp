@@ -99,6 +99,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     addAndMakeVisible(kickPreciseBtn);
     addAndMakeVisible(kickMaxBtn);
     addAndMakeVisible(hideCurveBtn);
+    addAndMakeVisible(playheadBtn);
     addAndMakeVisible(kickViewBtn);
     addAndMakeVisible(combinedBtn);
     addAndMakeVisible(cancelBtn);
@@ -110,6 +111,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
         syncViewButtons();
         repaint();
     };
+    playheadBtn.onClick = [this] { proc.hidePlayhead.store(playheadBtn.getToggleState()); repaint(); };
     kickViewBtn.onClick = [this] {
         using View = KickViewButton::View;
         const auto now = kickViewBtn.getView();
@@ -248,6 +250,7 @@ void FreeLfoEditor::syncViewButtons() // a project load can change them
     hideCurveBtn.setToggleState(proc.hideCurve.load(), juce::dontSendNotification);
     combinedBtn.setToggleState(proc.showCombined.load(), juce::dontSendNotification);
     cancelBtn.setToggleState(proc.showCancel.load(), juce::dontSendNotification);
+    playheadBtn.setToggleState(proc.hidePlayhead.load(), juce::dontSendNotification);
     const bool mb = multibandOn();
     kickViewBtn.setView(proc.hideKick.load() ? KickViewButton::View::hidden
                         : mb && proc.showFullKick.load() ? KickViewButton::View::whole : KickViewButton::View::shown, mb);
@@ -436,14 +439,15 @@ void FreeLfoEditor::resized()
     tools.removeFromRight(narrow && mb ? 4 : together);
     presetBtn.setBounds(tools.removeFromRight(narrow && mb ? 92 : 96)); // choosing a shape and resetting it sit together: both replace the curve
     divide(tools, true);
-    gridBox.setBounds(tools.removeFromRight(46).reduced(0, 3));
-    tools.removeFromRight(6);
-    snap.setBounds(tools.removeFromRight(toggleWidth("Snap")));
-    tools.removeFromRight(narrow && mb ? 8 : 14);
-    bezier.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
-    // left of the bezier handles, the other switches for what the graph shows:  eye, kick, kick + output, phase warning
+    // one evenly spaced row of switches, ending in the grid number: the gap and the size close up a little in a full bar
     const int between = narrow && mb ? 2 : 4, wide = narrow && mb ? 26 : 28;
-    for (juce::Component* button : std::initializer_list<juce::Component*> { &cancelBtn, &combinedBtn, &kickViewBtn, &hideCurveBtn })
+    gridBox.setBounds(tools.removeFromRight(32).reduced(0, 3)); // two digits is all it ever shows
+    tools.removeFromRight(between);
+    snap.setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));   // beside the grid number it snaps to
+    tools.removeFromRight(between);
+    bezier.setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));
+    // left of the bezier handles, the other switches for what the graph shows:  eye, playhead, kick, kick + output, phase warning
+    for (juce::Component* button : std::initializer_list<juce::Component*> { &cancelBtn, &combinedBtn, &kickViewBtn, &playheadBtn, &hideCurveBtn })
     {
         tools.removeFromRight(between);
         button->setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));

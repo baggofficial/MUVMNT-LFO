@@ -2231,6 +2231,32 @@ int main(int argc, char** argv)
                     }
                     hide->triggerClick(); settle(*qe, 300);
                     const bool back = ! q.showCombined.load() && ! q.hideCurve.load();
+                    { // the Snap and playhead buttons switch what they say, and the playhead really leaves the picture
+                        SnapButton* snapBtn = nullptr;
+                        PlayheadButton* head = nullptr;
+                        for (auto* child : qe->getChildren())
+                        {
+                            if (auto* s = dynamic_cast<SnapButton*>(child)) snapBtn = s;
+                            if (auto* h = dynamic_cast<PlayheadButton*>(child)) head = h;
+                        }
+                        bool good = snapBtn != nullptr && head != nullptr;
+                        if (good)
+                        {
+                            settle(*qe, 200);
+                            const auto with = qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f);
+                            head->triggerClick(); snapBtn->triggerClick(); settle(*qe, 200);
+                            const auto without = qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f);
+                            int changed = 0; // pixels in the graph that differ with the line gone (nothing else is playing)
+                            for (int y = 200; y < 460; ++y)
+                                for (int x = 30; x < 850; ++x)
+                                    if (with.getPixelAt(x, y) != without.getPixelAt(x, y)) ++changed;
+                            good = q.hidePlayhead.load() && snapBtn->getToggleState() && changed > 100;
+                            save(without, dir.getChildFile("noplayhead_snap_" + tab + ".png"));
+                            head->triggerClick(); snapBtn->triggerClick(); settle(*qe, 200);
+                            good = good && ! q.hidePlayhead.load() && ! snapBtn->getToggleState();
+                        }
+                        std::printf("snap and playhead buttons, %s: %s\n", tab.toRawUTF8(), good ? "ok" : "FAILED");
+                    }
                     if (mbOn) // the fullest top bar there is: Dynamic EQ in the smallest window
                     {
                         setParam(q, "mbEngine", 1.f);
