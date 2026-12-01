@@ -1059,6 +1059,39 @@ static void testTiming()
               fmt("gain before %.3f, 21 ms after %.3f (expected %.3f), largest step %.4f", out[0][note - 1], out[0][later], expected, maxStep(out[0], note - 2, note + 400)));
     }
     {
+        // Pressing play on a spot where the curve is at 0: nothing may get through before the gain gets there.
+        // The transport is stopped (the LFO free-runs), then starts at beat 0.75 (the curve's 0), and the sound starts with it.
+        for (float smooth : { 0.f, 10.f })
+            for (size_t blockSize : { (size_t) 64, (size_t) 512 })
+            {
+                Rig r; r.param("smooth", smooth); r.allCurves(triangleCurve());
+                r.host.playing = false; r.host.ppq = 0.75;
+                const size_t stopped = 4 * blockSize, total = stopped + 4800;
+                Stereo in = dc(total, 0.f);
+                for (size_t i = stopped; i < total; ++i) in[0][i] = in[1][i] = 0.5f;
+                const auto out = r.render(in, (int) blockSize, [&](int b) { if ((size_t) b == stopped / blockSize) r.host.playing = true; });
+                // the curve itself climbs from 0 to 2.2% in those 5 ms, so that much is right; the stopped LFO's old gain is not
+                float worst = 0.f; // loudest sample in the first 5 ms of the sound
+                for (size_t i = stopped; i < stopped + 240; ++i) worst = std::max(worst, std::fabs(out[0][i]));
+                check(worst < 0.0125f, fmt("pressing play on a spot at 0%% lets nothing through (Smooth %.0f, %zu-sample blocks)", smooth, blockSize),
+                      fmt("loudest sample in the first 5 ms %.4f of 0.5 (%.1f%%)", worst, worst / 0.5f * 100.f));
+            }
+        // the same in Multiband (both types): a sound across all bands starts on a spot where every curve is at 0
+        for (float engine : { 0.f, 1.f })
+        {
+            Rig r; r.param("mb", 1.f); r.param("mbEngine", engine); r.param("smooth", 0.f); r.allCurves(triangleCurve());
+            r.host.playing = false; r.host.ppq = 0.75;
+            const size_t stopped = 4 * 256, total = stopped + 9600;
+            Stereo in = dc(total, 0.f);
+            for (size_t i = stopped; i < total; ++i) in[0][i] = in[1][i] = 0.3f * (float) std::sin(0.05 * (double) i);
+            const auto out = r.render(in, 256, [&](int b) { if ((size_t) b == stopped / 256) r.host.playing = true; });
+            float worst = 0.f;
+            for (size_t i = stopped; i < stopped + 240; ++i) worst = std::max(worst, std::fabs(out[0][i])); // the first 5 ms
+            check(worst < 0.03f, fmt("pressing play on a spot at 0%% lets nothing through (Multiband, engine %.0f)", engine),
+                  fmt("loudest sample in the first 5 ms %.4f of 0.3", worst));
+        }
+    }
+    {
         // Every note restarts the cycle, however many land in one block, so the block size never changes the result.
         // The notes at 6244, 6544 and 10300 / 11900 share a block at the larger sizes; the note-offs must do nothing.
         auto renderWith = [](int blockSize) {

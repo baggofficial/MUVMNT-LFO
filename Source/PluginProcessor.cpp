@@ -624,6 +624,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     // the host's numbers get the same distrust as the settings
     if (! (std::isfinite(host.bpm) && host.bpm >= 1.0 && host.bpm <= 10000.0)) host.bpm = HostInfo{}.bpm;
     if (! (std::isfinite(host.ppq) && std::fabs(host.ppq) < 1e12)) { host.ppq = 0.0; host.havePpq = false; }
+    playJustStarted = host.playing && host.havePpq && !hostWasPlaying;
+    hostWasPlaying = host.playing;
 
     Structure live;
     live.multiband = pMb->load() > 0.5f;
@@ -839,6 +841,8 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
     LaneSig cur;
     cur.division = readParam(pDivision, 5.f); cur.depth = depth; cur.offset = (float) offset;
     cur.dotted = pDotted->load() > 0.5f; cur.triplet = pTriplet->load() > 0.5f; cur.sync = syncMode; cur.useHost = useHost;
+    const bool snapToCurve = useHost && playJustStarted;
+    if (useHost) playJustStarted = false;
     const bool relocated = useHost && expectedPpqValid && std::fabs(ppq - expectedPpq) > 5e-4;
     if (!singleSigValid) singleSigValid = true;
     else if (!(cur == singleSig) || relocated) singleDeclick = declickLen;
@@ -880,6 +884,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             const float v = audioTable[(size_t) ti] + (audioTable[(size_t) ti + 1] - audioTable[(size_t) ti]) * frac;
 
             const float target = 1.f - depth * (1.f - v);
+            if (snapToCurve && start + i == 0) { smoothedGain = target; declickLeft = 0; }
             // the extra smoothing eases out over the declick period, so it never ends with a step
             float c = coef;
             if (declickLeft > 0) { c = coef + (declickCoef - coef) * ((float) declickLeft / (float) declickLen); --declickLeft; }
@@ -1039,8 +1044,10 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const int declickLen = (int) (0.016 * sr);
     const bool anyHost = h.playing && h.havePpq;
     const bool relocated = anyHost && expectedPpqValid && std::fabs(ppq - expectedPpq) > 5e-4;
+    const bool snapToCurve = anyHost && playJustStarted;
+    if (anyHost) playJustStarted = false;
 
-    struct Lane { double p, inc, freeInc; float depth, coef; bool active; int declick; };
+    struct Lane { double p, inc, freeInc; float depth, coef; bool active; int declick; bool snap; };
     Lane lane[3];
     for (int b = 0; b < 3; ++b)
     {
@@ -1061,6 +1068,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         L.coef = ms < 0.01f ? 0.f : std::exp(-1.f / (ms * 0.001f * (float) sr));
         L.active = three || b != 1;
         L.declick = laneDeclick[b];
+        L.snap = snapToCurve && syncMode;
         bandCycleSeconds[(size_t) b].store(syncMode ? beats * 60.0 / juce::jmax(1.0, bpm) : 1.0 / juce::jmax(0.001, hz),
                                            std::memory_order_relaxed);
 
@@ -1102,6 +1110,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             const float v = table[(size_t) ti] + (table[(size_t) ti + 1] - table[(size_t) ti]) * frac;
 
             const float target = 1.f - L.depth * (1.f - v);
+            if (L.snap) { bandSmoothed[b] = target; L.declick = 0; L.snap = false; }
             float c = L.coef;
             if (L.declick > 0) { c = L.coef + (declickCoef - L.coef) * ((float) L.declick / (float) declickLen); --L.declick; }
             bandSmoothed[b] = smoothStep(bandSmoothed[b], target, c);

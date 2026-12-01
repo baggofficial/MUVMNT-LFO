@@ -65,6 +65,7 @@ The Mac version passes the automated tests, but has only been **tried a bit by h
    ```bash
    xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/MUVMNT LFO.vst3"
    ```
+   If macOS still blocks it, open **System Settings > Privacy & Security**, scroll down to the message about `MUVMNT LFO.vst3` and click **Open Anyway**. You may need to do this more than once, once for each file inside the plugin. Older macOS versions call it System Preferences > Security & Privacy. [This video](https://www.youtube.com/watch?v=HSGumpXMFK8) shows the steps.
 4. Rescan plugins in your DAW.
 
 Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX and CLAP are not available yet.
@@ -289,7 +290,7 @@ The table leaves out the extra recording that runs while the window is open **wi
 | Problem | Try |
 |---|---|
 | The plugin isn't in my DAW | Copy the whole `MUVMNT LFO.vst3` folder (Windows) or file (macOS) to the VST3 folder in [Install](#install), then rescan. In FL Studio: **Options > Manage plugins > Find installed plugins** |
-| macOS says the plugin can't be opened or is damaged | Run the `xattr` command in [Install](#install), then rescan |
+| macOS says the plugin can't be opened or is damaged | Run the `xattr` command in [Install](#install), or click **Open Anyway** in System Settings > Privacy & Security (the same step explains it), then rescan |
 | The kick doesn't show up | Check the [sidechain steps](#sidechain-your-kick-fl-studio): the dot beside the sidechain input must be lit, the project must be playing, and the plugin window must be open |
 | Auto Curve says it can't make a curve | The message says why. See **When it refuses** under Auto Curve in [Using it](#using-it) |
 | The graph doesn't move | It only records while the window is open, and it holds the last picture when your DAW is stopped |
@@ -355,7 +356,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **331 audio checks:** null and silence, both Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **337 audio checks:** null and silence, both Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |

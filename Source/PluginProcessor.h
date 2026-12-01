@@ -292,6 +292,10 @@ private:
     LaneSig singleSig, laneSig[3];
     bool singleSigValid = false, laneSigValid[3] = { false, false, false };
     int singleDeclick = 0, laneDeclick[3] = { 0, 0, 0 };
+    // Pressing play: the gain jumps from wherever the free-running LFO was to the curve at the song position. The
+    // sound starts with the transport, so the gain lands on the curve at once instead of gliding (a glide would let
+    // the start of a kick through). Set when the transport has just started, used by the first piece processed.
+    bool hostWasPlaying = false, playJustStarted = false;
     double expectedPpq = 0.0;     // where the transport should be if nobody moved it
     bool expectedPpqValid = false;
     float gate[3] = { 1.f, 1.f, 1.f }; // smoothed solo / band on-off gates
