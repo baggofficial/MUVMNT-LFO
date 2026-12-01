@@ -99,11 +99,27 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     addAndMakeVisible(kickPreciseBtn);
     addAndMakeVisible(kickMaxBtn);
     addAndMakeVisible(hideCurveBtn);
+    addAndMakeVisible(kickViewBtn);
     addAndMakeVisible(combinedBtn);
     addAndMakeVisible(cancelBtn);
     syncViewButtons();
     hideCurveBtn.onClick = [this] { proc.hideCurve.store(hideCurveBtn.getToggleState()); repaint(); };
-    combinedBtn.onClick = [this] { proc.showCombined.store(combinedBtn.getToggleState()); repaint(); };
+    combinedBtn.onClick = [this] {
+        proc.showCombined.store(combinedBtn.getToggleState());
+        if (combinedBtn.getToggleState()) { curve.showViewLabel(); mbPanel.showViewLabel(); }
+        syncViewButtons();
+        repaint();
+    };
+    kickViewBtn.onClick = [this] {
+        using View = KickViewButton::View;
+        const auto now = kickViewBtn.getView();
+        // Multiband goes band's part -> whole -> hidden. Full Band only shows or hides, and leaves Multiband's choice alone
+        if (now == View::hidden) { proc.hideKick.store(false); if (multibandOn()) proc.showFullKick.store(false); }
+        else if (multibandOn() && now == View::shown) proc.showFullKick.store(true);
+        else proc.hideKick.store(true);
+        syncViewButtons();
+        repaint();
+    };
     cancelBtn.onClick = [this] { proc.showCancel.store(cancelBtn.getToggleState()); repaint(); };
     auto press = [this](KickButton& pressed, kickfit::Style style) {
         for (auto* other : { &kickSafeBtn, &kickPreciseBtn, &kickMaxBtn })
@@ -232,6 +248,12 @@ void FreeLfoEditor::syncViewButtons() // a project load can change them
     hideCurveBtn.setToggleState(proc.hideCurve.load(), juce::dontSendNotification);
     combinedBtn.setToggleState(proc.showCombined.load(), juce::dontSendNotification);
     cancelBtn.setToggleState(proc.showCancel.load(), juce::dontSendNotification);
+    const bool mb = multibandOn();
+    kickViewBtn.setView(proc.hideKick.load() ? KickViewButton::View::hidden
+                        : mb && proc.showFullKick.load() ? KickViewButton::View::whole : KickViewButton::View::shown, mb);
+    const bool combined = proc.showCombined.load();   // that view is made with the whole kick: nothing here to choose
+    kickViewBtn.setEnabled(! combined);
+    kickViewBtn.setAlpha(combined ? 0.35f : 1.f);
 }
 
 void FreeLfoEditor::setFrameRate(int framesPerSecond, bool persist)
@@ -306,6 +328,7 @@ void FreeLfoEditor::updateTab()
     const bool mb = multibandOn();
     shownMb = mb;
     modeSwitch.setMode(mb);
+    syncViewButtons();
 
     for (juce::Component* c : std::initializer_list<juce::Component*> { &curve, &curveMeter, &inMeter, &outMeter, &mode, &rate, &depth, &smooth, &offset, &wave,
                                                                         &rateL, &depthL, &smoothL, &offsetL, &waveL })
@@ -401,13 +424,13 @@ void FreeLfoEditor::resized()
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset
     constexpr int together = 6; // controls that belong to one group
     const bool narrow = tools.getWidth() < 900; // Multiband fills this bar: near the smallest window everything closes up a bit
-    modeSwitch.setBounds(tools.removeFromLeft(ModeSwitchButton::width));
+    modeSwitch.setBounds(tools.removeFromLeft(narrow && mb ? ModeSwitchButton::narrowWidth : ModeSwitchButton::width));
     if (mb)
     {
         divide(tools, false);
-        mbPanel.bandsBox.setBounds(tools.removeFromLeft(narrow ? 80 : 92).reduced(0, 2));
+        mbPanel.bandsBox.setBounds(tools.removeFromLeft(narrow ? 76 : 92).reduced(0, 2));
         tools.removeFromLeft(narrow ? 4 : together);
-        mbPanel.engineBox.setBounds(tools.removeFromLeft(narrow ? 100 : 112).reduced(0, 2));
+        mbPanel.engineBox.setBounds(tools.removeFromLeft(narrow ? 98 : 112).reduced(0, 2));
     }
     reset.setBounds(tools.removeFromRight(narrow && mb ? 82 : 88).reduced(0, 3));
     tools.removeFromRight(narrow && mb ? 4 : together);
@@ -418,14 +441,13 @@ void FreeLfoEditor::resized()
     snap.setBounds(tools.removeFromRight(toggleWidth("Snap")));
     tools.removeFromRight(narrow && mb ? 8 : 14);
     bezier.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
-    // left of the bezier handles, the other switches for what the graph shows:  eye, kick + output, phase warning
-    const int between = narrow && mb ? 2 : 4;
-    tools.removeFromRight(between);
-    cancelBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
-    tools.removeFromRight(between);
-    combinedBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
-    tools.removeFromRight(between);
-    hideCurveBtn.setBounds(tools.removeFromRight(28).withSizeKeepingCentre(28, 26));
+    // left of the bezier handles, the other switches for what the graph shows:  eye, kick, kick + output, phase warning
+    const int between = narrow && mb ? 2 : 4, wide = narrow && mb ? 26 : 28;
+    for (juce::Component* button : std::initializer_list<juce::Component*> { &cancelBtn, &combinedBtn, &kickViewBtn, &hideCurveBtn })
+    {
+        tools.removeFromRight(between);
+        button->setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));
+    }
     tools.removeFromRight(14);
     retrigger.setBounds(tools.removeFromRight(toggleWidth("MIDI retrigger")));
 

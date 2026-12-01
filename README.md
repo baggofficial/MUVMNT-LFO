@@ -43,7 +43,7 @@ Version 0.1.3 beta. Click your system to download the plugin, then follow [Insta
 - **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave) or **Dynamic EQ** (zero latency), with a live spectrum behind the splits.
 - **Auto Curve:** turns your sidechain kick into an editable curve, with **Simple**, **Detailed** and, in Full Band, **Maximize**.
 - **Visual feedback:** input and output waveforms on the curve, the sidechain kick with hatching where it overlaps your sound, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
-- **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a whole-kick view in Multiband, and a button that hides the curve so you can see the audio.
+- **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a choice of how the kick is drawn (including the whole kick in Multiband, or not at all), and a button that hides the curve so you can see the audio.
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
 
 ## Install
@@ -65,6 +65,17 @@ The Mac version passes the automated tests, but has only been **tried a bit by h
 4. Rescan plugins in your DAW.
 
 Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX and CLAP are not available yet.
+
+## Sidechain your kick (FL Studio)
+
+![Setting up a kick as MUVMNT LFO's sidechain in FL Studio, then playing it: the kick appears in gold on the graph](docs/images/sidechain-setup-fl-studio.webp)
+
+1. In the mixer, select your **kick's** track. Then right-click the routing arrow at the bottom of the track you want to duck, such as your bass, and choose **Sidechain to this track**.
+2. Add **MUVMNT LFO** to the bass track.
+3. In the plugin's wrapper settings, open **Processing**. Under **Connections**, set **2. Sidechain** to your kick, and check that the dot beside it is lit.
+4. Press play with the plugin window open. Your kick appears on the graph in gold.
+
+The sidechain only shows your kick and feeds **Auto Curve**. It doesn't start the curve: that follows your DAW's tempo.
 
 ## Using it
 
@@ -99,7 +110,7 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | Eye button (top bar) | Hide / show the curve. It keeps shaping the sound, and can't be edited while hidden |
 | **+** button (top bar) | Show the kick and the output added together |
 | Two-waves button (top bar) | Turn the red cancellation warning on or off |
-| Wave button beside **Audio view** (Multiband) | Show the whole kick instead of only the selected band's part |
+| Kick-wave button (top bar) | How the sidechain kick is drawn: in Multiband the selected band's part, the whole kick or hidden; in Full Band shown or hidden |
 | **Full Band / Multiband** | One curve for the whole sound, or one per band |
 | Click the end-of-cycle meter | Show or hide the end-zone bar |
 | Small knobs under the meters | Input / output gain; double-click, Ctrl/Cmd-click or Alt-click resets to 0 dB, right-click for options |
@@ -117,7 +128,7 @@ The theme, frame rate and window size are remembered.
 <details>
 <summary><b>Auto Curve</b></summary>
 
-1. Route your kick into the plugin's sidechain.
+1. Route your kick into the plugin's sidechain ([how to in FL Studio](#sidechain-your-kick-fl-studio)).
 2. Set **Rate** so one cycle holds one hit (usually 1/4 for a kick on every beat).
 3. While the project plays, press **Simple**, **Detailed** or **Maximize**.
 
@@ -172,9 +183,9 @@ It stays fully ducked for the first 30 ms of the hit, and after that the curve o
 <summary><b>Waveforms, meters and gain</b></summary>
 
 - **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Audio view** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
-- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud, the stretch is **hatched**. It compares each signal's loudness over time, against its own peak. In Multiband each band is compared with the matching part of the kick; the wave button beside **Audio view** draws the whole kick instead, which changes only the outline.
+- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud, the stretch is **hatched**. It compares each signal's loudness over time, against its own peak. In Multiband each band is compared with the matching part of the kick; the kick button in the top bar can draw the whole kick instead (which changes only the outline) or hide it. Hiding it also hides the gold hatching, in either tab; the red warning has its own button. The outline fades out where the kick is silent.
 - **Red hatching (cancelling):** off until you switch on the phase warning button in the top bar. It marks where adding the kick to the plugin's output makes it clearly weaker (at least 2 dB) than the louder of the two alone. Polarity, timing and phase count here, at the levels that reach the plugin, and red replaces gold. In Multiband it checks the whole output against the whole kick, so it can come from a band other than the one shown, and appear without gold.
-- **Kick + output:** the **+** button shows one waveform: the plugin's output and the sidechain added together, as mono, as they reach the plugin. In Multiband that is the whole output and the whole kick. Red lines above and below the graph mark where the sum goes past full scale; that doesn't necessarily mean your final mix clips.
+- **Kick + output:** the **+** button (its name shows on the graph for two seconds) shows one waveform: the plugin's output and the sidechain added together, as mono, as they reach the plugin. In Multiband that is the whole output and the whole kick. Red lines above and below the graph mark where the sum goes past full scale; that doesn't necessarily mean your final mix clips.
 - **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
 - **While stopped:** when your DAW stops, the graph keeps what was recorded with the window open. Sounds you preview while stopped are still shaped, but the graph doesn't move.
 - **End-of-cycle meter:** shows where the output waveform is when the curve drops; the large arrow is the newest cycle. Near the centre is safe. Yellow, orange or red means the wave is still swinging, which can click: duck harder at the end, ease the fall or add some Smooth. Click it for an **end-zone bar** showing the range over the last 4% of the cycle. In Multiband it follows the selected band.

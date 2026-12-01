@@ -1212,6 +1212,7 @@ void FreeLfoProcessor::getStateInformation(juce::MemoryBlock& dest)
     state.setProperty("envHigh", juce::String(getEnvelope(3).serialize()), nullptr);
     state.setProperty("endZone", showEndZone.load(), nullptr);
     state.setProperty("fullKick", showFullKick.load(), nullptr);
+    state.setProperty("hideKick", hideKick.load(), nullptr);
     state.setProperty("combined", showCombined.load(), nullptr);
     state.setProperty("cancelMarks", showCancel.load(), nullptr);
     if (auto xml = state.createXml())
@@ -1252,6 +1253,7 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
                         ranged->setValueNotifyingHost(ranged->getDefaultValue());
             showEndZone.store(state.hasProperty("endZone") && (bool) state["endZone"]);
             showFullKick.store(state.hasProperty("fullKick") && (bool) state["fullKick"]);
+            hideKick.store(state.hasProperty("hideKick") && (bool) state["hideKick"]);
             showCombined.store(state.hasProperty("combined") && (bool) state["combined"]);
             showCancel.store(state.hasProperty("cancelMarks") && (bool) state["cancelMarks"]);
             if (state.hasProperty("envelope"))

@@ -337,6 +337,47 @@ private:
     }
 };
 
+// How the sidechain kick is drawn. The icon is a kick: a wave that swings wide and dies away. In Multiband three ways in
+// turn: the selected band's part (quiet), the whole kick (lit gold), hidden (struck through). Full Band: shown or hidden.
+class KickViewButton : public ViewToggle
+{
+public:
+    enum class View { shown, whole, hidden };
+
+    KickViewButton() : ViewToggle("kick view", {}) { setClickingTogglesState(false); setView(View::shown, false); }
+
+    void setView(View next, bool multiband)
+    {
+        if (next == view && multiband == multi && getTooltip().isNotEmpty()) return;
+        view = next; multi = multiband;
+        setToggleState(view == View::whole, juce::dontSendNotification);
+        setTooltip(view == View::hidden ? juce::String("Kick: hidden. Click to show it. Only changes the picture.")
+                   : ! multi ? juce::String("Kick: shown. Click to hide it. Only changes the picture.")
+                   : view == View::whole ? juce::String("Kick: the whole kick. Click to hide it. Only changes the picture.")
+                                         : juce::String("Kick: the selected band's part. Click for the whole kick. Only changes the picture."));
+        repaint();
+    }
+    View getView() const { return view; }
+
+private:
+    void paintIcon(juce::Graphics& g, juce::Point<float> c, bool) override
+    {
+        const float left = c.x - 7.5f;
+        juce::Path wave;
+        wave.startNewSubPath(left, c.y);
+        for (int i = 1; i <= 60; ++i)
+        {
+            const float t = (float) i / 60.f;
+            wave.lineTo(left + 15.f * t, c.y - 7.f * (1.f - 0.85f * t) * std::sin(t * juce::MathConstants<float>::twoPi * 2.5f));
+        }
+        g.strokePath(wave, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (view == View::hidden) g.drawLine(c.x - 6.f, c.y - 7.f, c.x + 6.f, c.y + 7.f, 1.6f);
+    }
+
+    View view = View::shown;
+    bool multi = false;
+};
+
 // Hide the curve: an eye, struck through while the curve is hidden
 class HideCurveButton : public ViewToggle
 {
@@ -431,7 +472,7 @@ public:
 class ModeSwitchButton : public juce::Button
 {
 public:
-    static constexpr int width = 210, singleWidth = 98;
+    static constexpr int width = 210, singleWidth = 98, narrowWidth = 196; // narrow: a full Multiband bar
 
     ModeSwitchButton() : juce::Button("mode") { setMouseCursor(juce::MouseCursor::PointingHandCursor); setMode(false); }
 

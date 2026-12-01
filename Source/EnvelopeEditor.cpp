@@ -358,10 +358,12 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
         // gold: both loud (always compared band with band). Red: the finished output and the kick cancel.
         bool cancelling[FreeLfoProcessor::waveBins];
         const bool anyCancel = findCancel(cancelling);
-        drawOverlap(g, mnArr, mxArr, partMn, partMx, cancelling, waveOpacity);
+        const bool noKick = proc.hideKick.load(std::memory_order_relaxed); // no outline and no overlap; the red warning has its own switch
+        if (! noKick) drawOverlap(g, mnArr, mxArr, partMn, partMx, cancelling, waveOpacity);
         if (anyCancel)
             hatch(g, cancelling, theme::levelOver.withAlpha(0.2f * juce::jmax(0.3f, waveOpacity)),
                   theme::levelOver.withAlpha(0.8f * juce::jmax(0.4f, waveOpacity)));
+        if (noKick) return;
 
         // In Multiband the outline is the band's part of the kick, or the whole kick if asked for
         const bool whole = slot > 0 && proc.showFullKick.load(std::memory_order_relaxed);
@@ -382,13 +384,49 @@ void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
             w.lineTo(toScreen((float) i / (bins - 1), 0.5f + 0.5f * mn));
         }
         w.closeSubPath();
+        // Where the kick is silent the outline would be a flat line across the graph: it fades out there instead. Judged on
+        // the loudest slice within about a swing to each side, so the kick's own zero crossings don't count as silence
+        float strength[bins];
+        {
+            float level[bins], near[bins], peak = 0.f;
+            for (int i = 0; i < bins; ++i)
+            {
+                level[i] = juce::jmax(std::abs(scMn[(size_t) i].load(std::memory_order_relaxed)), std::abs(scMx[(size_t) i].load(std::memory_order_relaxed)));
+                peak = juce::jmax(peak, level[i]);
+            }
+            const int radius = overlap::radiusFor(cycleSecs());
+            // gone below about a pixel's swing, fully there from a few pixels; lower for a kick that is sent in quietly
+            const float gone = juce::jmin(0.008f, 0.03f * peak), full = juce::jmax(gone + 1e-6f, juce::jmin(0.035f, 0.12f * peak));
+            for (int i = 0; i < bins; ++i)
+            {
+                float loud = 0.f;
+                for (int k = juce::jmax(0, i - radius); k <= juce::jmin(bins - 1, i + radius); ++k) loud = juce::jmax(loud, level[k]);
+                const float t = juce::jlimit(0.f, 1.f, (loud - gone) / (full - gone));
+                near[i] = t * t * (3.f - 2.f * t);
+            }
+            for (int i = 0; i < bins; ++i) // and eased, so it never stops with an edge
+            {
+                float sum = 0.f;
+                for (int k = -radius; k <= radius; ++k) sum += near[juce::jlimit(0, bins - 1, i + k)];
+                strength[i] = sum / (float) (2 * radius + 1);
+            }
+        }
+        const float left = toScreen(0.f, 0.5f).x, right = toScreen(1.f, 0.5f).x;
+        auto faded = [&](juce::Colour colour) {
+            constexpr int stops = 128, per = bins / stops;
+            auto at = [&](int k) { return colour.withMultipliedAlpha(strength[juce::jlimit(0, bins - 1, k * per)]); };
+            juce::ColourGradient gradient(at(0), left, 0.f, colour.withMultipliedAlpha(strength[bins - 1]), right, 0.f, false);
+            for (int k = 1; k < stops; ++k) gradient.addColour((double) k / stops, at(k));
+            return gradient;
+        };
+
         // A contrasting halo (dark on the dark theme, light on the light one), a see-through fill so the scope underneath still
         // shows, and a bright line on top: the kick stays readable over the rainbow and the grey input.
-        g.setColour((theme::dark ? juce::Colours::black : juce::Colours::white).withAlpha(0.55f * juce::jmax(0.3f, waveOpacity)));
+        g.setGradientFill(faded((theme::dark ? juce::Colours::black : juce::Colours::white).withAlpha(0.55f * juce::jmax(0.3f, waveOpacity))));
         g.strokePath(w, juce::PathStrokeType(4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(theme::amber.withAlpha(waveOpacity * 0.5f));
+        g.setGradientFill(faded(theme::amber.withAlpha(waveOpacity * 0.5f)));
         g.fillPath(w);
-        g.setColour(theme::amber.brighter(theme::dark ? 0.35f : 0.f).withAlpha(juce::jmin(1.f, waveOpacity + 0.2f)));
+        g.setGradientFill(faded(theme::amber.brighter(theme::dark ? 0.35f : 0.f).withAlpha(juce::jmin(1.f, waveOpacity + 0.2f))));
         g.strokePath(w, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 }
@@ -408,7 +446,11 @@ void EnvelopeEditor::drawCombined(juce::Graphics& g, float opacity)
         hatch(g, cancelling, theme::levelOver.withAlpha(0.2f * juce::jmax(0.3f, opacity)),
               theme::levelOver.withAlpha(0.65f * juce::jmax(0.4f, opacity)));
     fillWavePath(g, mn, mx, nullptr, fill);
-    drawViewLabel(g, "KICK + OUTPUT");
+    if (const float alpha = viewLabelAlpha(); alpha > 0.f)
+    {
+        drawViewLabel(g, "KICK + OUTPUT", alpha);
+        viewLabelDrawn = true;
+    }
 }
 
 // A red line along the top of the graph over every stretch where kick + output goes past +1 (full scale), and one along
@@ -444,14 +486,14 @@ void EnvelopeEditor::drawOverEdges(juce::Graphics& g)
     edge(proc.mixMin[(size_t) slot], -1.f, bottom + 3.f);   // between the curve at 0 % and the note values
 }
 
-void EnvelopeEditor::drawViewLabel(juce::Graphics& g, const juce::String& text)
+void EnvelopeEditor::drawViewLabel(juce::Graphics& g, const juce::String& text, float alpha)
 {
     const auto plot = plotBounds();
     const auto box = juce::Rectangle<float>(plot.getX() + 5.f, plot.getBottom() - 30.f, juce::jmin(300.f, plot.getWidth() - 10.f), 15.f);
     g.setFont(fonts::semibold(theme::type::axis));
-    g.setColour(theme::bg.withAlpha(0.75f));
+    g.setColour(theme::bg.withAlpha(0.75f * alpha));
     g.fillRoundedRectangle(box.withWidth(juce::GlyphArrangement::getStringWidth(fonts::semibold(theme::type::axis), text) + 10.f), 3.f);
-    g.setColour(theme::text.withAlpha(0.85f));
+    g.setColour(theme::text.withAlpha(0.85f * alpha));
     g.drawText(text, box.withTrimmedLeft(5.f), juce::Justification::centredLeft, false);
 }
 
@@ -710,6 +752,7 @@ size_t EnvelopeEditor::computeKey() const
     mix(bezierMode() ? 1.f : 0.f);
     mix(proc.sidechainActive.load() ? 1.f : 0.f);
     mix(slot > 0 && proc.showFullKick.load() ? 1.f : 0.f);   // a held graph must redraw when the kick view is switched
+    mix(proc.hideKick.load() ? 1.f : 0.f);
     mix(proc.showCombined.load() ? 1.f : 0.f);
     mix(proc.showCancel.load() ? 1.f : 0.f);
     mix(proc.hideCurve.load() ? 1.f : 0.f);
@@ -755,7 +798,10 @@ void EnvelopeEditor::animate()
     const bool audioMoving = ! frozen && (blk != lastBlock || (now - proc.uiPhaseTimeMs.load(std::memory_order_relaxed)) < 60.0);
     lastBlock = blk;
     const bool noteExpired = noteDrawn && !isShowingNote(); // one more repaint to take the note away
-    if (noteExpired || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
+    // the label: redrawn while it fades, and once more to take it away
+    const bool labelMoving = viewLabelDrawn && viewLabelAlpha() < 1.f;
+    if (labelMoving && viewLabelAlpha() <= 0.f) { viewLabelDrawn = false; viewLabelAt = -1.0; }
+    if (noteExpired || labelMoving || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
 }
 
 void EnvelopeEditor::paint(juce::Graphics& g)

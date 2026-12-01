@@ -70,6 +70,7 @@ private:
     KickButton kickSafeBtn { KickButton::Kind::simple }, kickPreciseBtn { KickButton::Kind::detailed },
                kickMaxBtn { KickButton::Kind::maximize };   // beside the Waveform knob, in both tabs (Maximize: Full Band only)
     HideCurveButton hideCurveBtn;       // view switches in the second bar, left of the bezier handles
+    KickViewButton kickViewBtn;
     CombinedViewButton combinedBtn;
     CancelMarkButton cancelBtn;
     void syncViewButtons();

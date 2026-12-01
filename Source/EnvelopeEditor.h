@@ -31,6 +31,9 @@ public:
         noteUntil = juce::Time::getMillisecondCounterHiRes() + ms;
         repaint();
     }
+    // Names the "kick + output" view for a couple of seconds, then fades away
+    void showViewLabel() { viewLabelAt = juce::Time::getMillisecondCounterHiRes(); repaint(); }
+    float viewLabelStrength() const { return viewLabelAlpha(); }
     bool isShowingNote() const { return noteUntil > juce::Time::getMillisecondCounterHiRes(); }
     juce::String currentNote() const { return isShowingNote() ? noteText : juce::String(); }
     static juce::String limitNoteText() { return juce::String((int) Envelope::maxPoints) + " points is the limit. Double-click a point to remove it."; }
@@ -60,7 +63,16 @@ private:
     void drawOverEdges(juce::Graphics&);
     bool findCancel(bool* marked) const;   // where the kick and the output cancel, on this graph's cycle
     void hatch(juce::Graphics&, const bool* marked, juce::Colour wash, juce::Colour lines);
-    void drawViewLabel(juce::Graphics&, const juce::String&);
+    void drawViewLabel(juce::Graphics&, const juce::String&, float alpha = 1.f);
+    static constexpr double labelHoldMs = 2000.0, labelFadeMs = 400.0;
+    double viewLabelAt = -1.0; // when the "kick + output" button was pressed (-1: no label to show)
+    float viewLabelAlpha() const
+    {
+        if (viewLabelAt < 0.0) return 0.f;
+        const double since = juce::Time::getMillisecondCounterHiRes() - viewLabelAt;
+        return (float) juce::jlimit(0.0, 1.0, 1.0 - (since - labelHoldMs) / labelFadeMs);
+    }
+    bool viewLabelDrawn = false; // it is on screen: keep redrawing until it has gone
     void drawOverlap(juce::Graphics&, const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mn,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mx,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMn,

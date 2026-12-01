@@ -240,6 +240,27 @@ static bool hiddenHandleRegression()
     return ok;
 }
 
+static bool viewLabelRegression()
+{
+    FreeLfoProcessor p;
+    p.setRateAndBufferSizeDetails(48000.0, 512);
+    p.prepareToPlay(48000.0, 512);
+    EnvelopeEditor ed(p, 0);
+    ed.setBounds(0, 0, 800, 400);
+    bool ok = ed.viewLabelStrength() == 0.f; // nothing until the button is pressed
+    ed.showViewLabel();
+    ok = ok && ed.viewLabelStrength() == 1.f;
+    juce::Thread::sleep(1800);
+    ok = ok && ed.viewLabelStrength() == 1.f;
+    juce::Thread::sleep(400);
+    const float fading = ed.viewLabelStrength();
+    ok = ok && fading > 0.f && fading < 1.f;
+    juce::Thread::sleep(400);
+    ok = ok && ed.viewLabelStrength() == 0.f;
+    std::printf("kick + output label: holds two seconds, then fades away: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 // Click empty space: points and handles hide. Click the curve: they come back.
 static juce::String g_outDir;
 static bool hideShowRegression()
@@ -789,7 +810,8 @@ static bool modeSelectorRegression()
     std::printf("single / multiband selector:\n");
     ModeSwitchButton* sel = nullptr;
     for (auto* c : ed.getChildren()) if (auto* m = dynamic_cast<ModeSwitchButton*>(c)) sel = m;
-    check(sel != nullptr && sel->isVisible() && sel->getWidth() == ModeSwitchButton::width, "it is there with both halves");
+    check(sel != nullptr && sel->isVisible() && (sel->getWidth() == ModeSwitchButton::width || sel->getWidth() == ModeSwitchButton::narrowWidth),
+              "it is there with both halves");
     if (sel == nullptr) return false;
     auto click = [sel](int x) {
         const auto now = juce::Time::getCurrentTime();
@@ -2125,30 +2147,37 @@ int main(int argc, char** argv)
                 setParam(q, "polarity", 0.f);
                 play("cancel_back.png");
             }
-            if (mbOn) // the same moment with the whole kick shown, on the high band (which holds hardly any of it), in both themes
-            {
-                std::function<juce::Button*(juce::Component&)> find = [&](juce::Component& c) -> juce::Button* {
-                    for (auto* child : c.getChildren())
-                    {
-                        if (auto* btn = dynamic_cast<FullKickButton*>(child)) return btn;
-                        if (auto* inner = find(*child)) return inner;
-                    }
-                    return nullptr;
-                };
-                if (auto* btn = find(*qe))
+            { // the kick button in the top bar: Multiband goes band's part -> whole kick -> hidden -> band's part; Full Band shows / hides
+                KickViewButton* btn = nullptr;
+                for (auto* child : qe->getChildren()) if (auto* k = dynamic_cast<KickViewButton*>(child)) btn = k;
+                const juce::String tab = mbOn ? "multiband" : "single";
+                if (btn != nullptr)
                 {
-                    dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(2);
+                    auto shot = [&](const juce::String& name) {
+                        settle(*qe, 300);
+                        save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("kickview_" + name + "_" + tab + ".png"));
+                    };
+                    using View = KickViewButton::View;
+                    auto is = [&](View v, bool whole, bool hidden) { return btn->getView() == v && q.showFullKick.load() == whole && q.hideKick.load() == hidden; };
+                    if (mbOn) dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(2); // the high band holds hardly any of the kick
+                    bool ok = is(View::shown, false, false);
+                    shot("0");
+                    btn->triggerClick(); settle(*qe, 150);
+                    if (mbOn)
+                    {
+                        ok = ok && is(View::whole, true, false);
+                        shot("1_whole");
+                        btn->triggerClick(); settle(*qe, 150);
+                    }
+                    ok = ok && is(View::hidden, mbOn, true);
+                    shot("2_hidden");
+                    btn->triggerClick(); settle(*qe, 150);
+                    ok = ok && is(View::shown, false, false);
+                    if (mbOn) dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(0); // the checks below work on the low band
                     settle(*qe, 300);
-                    save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("fullkick_off.png"));
-                    btn->triggerClick();
-                    settle(*qe, 300);
-                    save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile("fullkick_on.png"));
-                    std::printf("whole kick button switches the view: %s\n", q.showFullKick.load() ? "ok" : "FAILED");
-                    btn->triggerClick();   // back as it was: the checks below work on the low band
-                    dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(0);
-                    settle(*qe, 300);
+                    std::printf("kick view button, %s: goes through its views %s\n", tab.toRawUTF8(), ok ? "ok" : "FAILED");
                 }
-                else std::printf("whole kick button: FAILED (not found)\n");
+                else std::printf("kick view button, %s: FAILED (not found)\n", tab.toRawUTF8());
             }
             { // kick + output, and the curve hidden, in this tab
                 CombinedViewButton* combined = nullptr;
@@ -2474,7 +2503,7 @@ int main(int argc, char** argv)
         ed2.setBounds(0, 0, 400, 300);
         save(ed2.createComponentSnapshot(ed2.getLocalBounds(), true, 2.0f), dir.getChildFile("steep_end.png"));
     }
-    const bool a = handleNudgeRegression() && edgeHandleRegression(dir) && rejoinHandleRegression() && hiddenHandleRegression();
+    const bool a = handleNudgeRegression() && edgeHandleRegression(dir) && rejoinHandleRegression() && hiddenHandleRegression() && viewLabelRegression();
     const bool b = hideShowRegression();
     const bool c = newPointRegression();
     const bool d = endHandleRegression();
