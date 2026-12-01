@@ -2,6 +2,7 @@ name: Build
 
 on:
   push:
+    branches: [main]   # only main: publishing a release makes a tag, and that must not build the same code again
   pull_request:
   workflow_dispatch:
 
