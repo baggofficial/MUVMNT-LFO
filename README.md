@@ -15,6 +15,8 @@ A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhyth
 
 ![A kick routed through the sidechain; the stretch where it competes with the bass is hatched](docs/images/kick-overlap-dark.png)
 
+![Kick + output: the two added together, with the cancellation warning on and red lines where the sum passes full scale](docs/images/kick-output-dark.png)
+
 ![The Presets popup in Multiband: all-band presets on the left, shapes for the selected band on the right](docs/images/presets-dark.png)
 
 ![Full Band, light theme](docs/images/single-light.png)
