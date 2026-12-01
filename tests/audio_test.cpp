@@ -143,7 +143,10 @@ static double db(double x) { return 20.0 * std::log10(std::max(1e-12, x)); }
 // ---------------------------------------------------------------------------------------------
 struct Rig
 {
-    FreeLfoProcessor p;
+    // On the heap, as a DAW has it: the plugin object is a few hundred KB, and some tests hold several at once, which is
+    // more than the 1 MB of stack a Windows program gets
+    std::unique_ptr<FreeLfoProcessor> owned = std::make_unique<FreeLfoProcessor>();
+    FreeLfoProcessor& p = *owned;
     FakeHost host;
     double sr;
 
@@ -2030,6 +2033,7 @@ static void testPolarityTip()
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // so that after a crash the log still shows how far it got
     juce::ScopedJuceInitialiser_GUI init;
     std::printf("MUVMNT LFO audio tests (fake DAW at %.0f bpm)\n", kTestBpm);
     testTypedDivisions();
