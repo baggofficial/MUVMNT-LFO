@@ -1,4 +1,4 @@
-# MUVMNT LFO
+# MUVMNT LFO: free LFO Tool, Kickstart and ShaperBox alternative (sidechain VST3 plugin)
 
 [![Latest release](https://img.shields.io/github/v/release/baggofficial/MUVMNT-LFO?include_prereleases&label=release&color=f2c94c)](https://github.com/baggofficial/MUVMNT-LFO/releases)
 [![Build status](https://img.shields.io/github/actions/workflow/status/baggofficial/MUVMNT-LFO/build.yml?branch=main&label=build)](https://github.com/baggofficial/MUVMNT-LFO/actions/workflows/build.yml)
@@ -8,7 +8,7 @@
 [![Framework: JUCE 8](https://img.shields.io/badge/framework-JUCE%208-8dc63f)](https://juce.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3da35d)](https://github.com/baggofficial/MUVMNT-LFO/blob/main/LICENSE)
 
-A free VST3 volume shaper for sidechain-style pumping, gating, tremolo and rhythmic volume patterns. Draw a curve and the plugin ducks your sound along it, locked to your DAW's tempo. **Multiband mode** gives the lows, mids and highs their own curves.
+A **free, open-source VST3 plugin** for sidechain-style pumping and ducking, for Windows and macOS. If you've been looking for a **free alternative to LFO Tool, Kickstart or ShaperBox**, this is one. Draw a volume curve and the plugin ducks your bass, pads or synths along it, locked to your DAW's tempo, as a **fake sidechain with no compressor**. Use it as a volume shaper for pumping, gating, tremolo and rhythmic patterns. **Multiband mode** gives the lows, mids and highs their own curves, and **Auto Curve** builds the curve from your kick. Tested in FL Studio.
 
 Made by [**BAGG**](#about-bagg)
 
@@ -18,9 +18,9 @@ Made by [**BAGG**](#about-bagg)
 
 Version 0.1.4 beta. Click your system to download the plugin, then follow [Install](#install). For other versions, open [Releases](https://github.com/baggofficial/MUVMNT-LFO/releases) and look under **Assets**.
 
-![Full Band: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
+![MUVMNT LFO, a free sidechain and LFO volume shaper VST3 plugin: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
 
-![Multiband: draggable splits and band volumes over a live input / output spectrum](docs/images/multiband-dark.png)
+![Multiband sidechain ducking in MUVMNT LFO: draggable splits and band volumes over a live input / output spectrum](docs/images/multiband-dark.png)
 
 <details>
 <summary><b>More screenshots</b></summary>
@@ -48,6 +48,21 @@ Version 0.1.4 beta. Click your system to download the plugin, then follow [Insta
 - **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a choice of how the kick is drawn (including the whole kick in Multiband, or not at all), and a button that hides the curve so you can see the audio.
 - **Latency:** none is added or reported. Crossover mode shifts phase near its splits, but delays nothing (see [the trade-offs](#which-mode-should-i-use)).
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
+
+## Free alternative to LFO Tool, Kickstart and ShaperBox
+
+Looking for a **free LFO Tool alternative**, a **free Kickstart (or Kickstart 2) alternative**, or a free **ShaperBox / VolumeShaper-style volume shaper**? This plugin does that job: draw a volume curve, sync it to your song and duck your bass or synths under the kick, as a **free sidechain plugin** without a sidechain compressor. It works as a free LFO VST for volume.
+
+- **Free and open source,** with no trial, no licence key and no account. Windows and macOS, VST3.
+- **Draw your own pump,** with bezier handles, a grid, 19 factory shapes and your own saved presets. It runs per bar or per beat, from 8 bars down to 1/64, including dotted and triplet. Or free-run it in Hz.
+- **Auto Curve** reads your sidechained kick and draws the ducking curve for you, so you don't have to guess where the room is.
+- **Multiband mode** ducks only the lows (or any band) and leaves the highs alone, which is how many people sidechain a bass without losing the top end.
+- **Checks for your mix:** see the kick and your sound added together, with a warning where they cancel.
+- **Zero latency, and bit-exact when it does nothing.**
+
+It is **not a copy** of those plugins and it does only one thing: change volume over time. It has no filter, distortion or other effects, and fewer features than the paid tools. It's best for sidechain-style ducking, pumping and gating in bass house, hard techno, hardstyle, trap, dubstep, DnB and similar music.
+
+MUVMNT LFO is independent and has no connection to the makers of LFO Tool, ShaperBox, VolumeShaper or Kickstart. The names are used only to say what this plugin is an alternative to.
 
 ## Install
 
