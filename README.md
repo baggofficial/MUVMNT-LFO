@@ -316,7 +316,7 @@ The table leaves out the extra recording that runs while the window is open **wi
 
 Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps to include:
 
-- the version you have, such as `v0.1.5-beta` (from v0.1.5 the plugin reports its own version; your DAW's plugin info shows it)
+- the version you have, such as `v0.1.5-beta` (the name of the release you downloaded it from)
 - your DAW and its version, and Windows or macOS
 - what you did, what you expected and what happened instead
 - a screenshot of the plugin, if it's about what you see
