@@ -37,9 +37,11 @@ juce_add_plugin(FreeLfoTool
     NEEDS_MIDI_OUTPUT FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-# Bundled UI font (Inter, SIL Open Font License; see Assets/Fonts/Inter-LICENSE.txt)
+# Bundled UI fonts (Inter, IBM Plex Sans Condensed and IBM Plex Mono, all SIL Open Font License; see the license files in Assets/Fonts)
 juce_add_binary_data(FreeLfoFonts HEADER_NAME "FreeLfoFontData.h" NAMESPACE FreeLfoFontData
-    SOURCES Assets/Fonts/Inter-Regular.ttf Assets/Fonts/Inter-SemiBold.ttf)
+    SOURCES Assets/Fonts/Inter-Regular.ttf Assets/Fonts/Inter-SemiBold.ttf
+            Assets/Fonts/IBMPlexMono-Regular.ttf Assets/Fonts/IBMPlexMono-SemiBold.ttf
+            Assets/Fonts/IBMPlexSansCondensed-Regular.ttf Assets/Fonts/IBMPlexSansCondensed-SemiBold.ttf)
 set_target_properties(FreeLfoFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_sources(FreeLfoTool PRIVATE

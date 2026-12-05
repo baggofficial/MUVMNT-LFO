@@ -62,9 +62,9 @@ namespace
                 const bool over = i == hover;
                 auto r = t.area.toFloat();
                 g.setColour(over ? theme::accent.withAlpha(0.22f) : theme::bg);
-                g.fillRoundedRectangle(r, 6.f);
+                g.fillRoundedRectangle(r, 2.f);
                 g.setColour(over ? theme::accent : theme::line);
-                g.drawRoundedRectangle(r.reduced(0.5f), 6.f, 1.f);
+                g.drawRoundedRectangle(r.reduced(0.5f), 2.f, 1.f);
                 auto c = r.reduced(10.f, 9.f);
                 g.setColour(theme::text.withAlpha(0.18f));                       // the 100% and 0% lines
                 g.drawLine(c.getX(), c.getY(), c.getRight(), c.getY(), 0.6f);
@@ -159,9 +159,9 @@ namespace
             if (note.isEmpty()) return;
             const auto r = juce::Rectangle<float>(8.f, (float) saveBtn.getY() - 28.f, (float) getWidth() - 16.f, 24.f);
             g.setColour(theme::panel);
-            g.fillRoundedRectangle(r, 6.f);
+            g.fillRoundedRectangle(r, 2.f);
             g.setColour(theme::amber);
-            g.drawRoundedRectangle(r, 6.f, 1.2f);
+            g.drawRoundedRectangle(r, 2.f, 1.2f);
             g.setColour(theme::text);
             g.setFont(fonts::regular(11.5f));
             g.drawFittedText(note, r.reduced(6.f, 0.f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
@@ -318,18 +318,15 @@ juce::File PresetMenu::userFolder()
 
 void PresetButton::paintButton(juce::Graphics& g, bool over, bool down)
 {
-    auto b = getLocalBounds().toFloat().reduced(0.5f, 2.5f);
-    g.setColour(down ? theme::track : over ? theme::bg : theme::panel);
-    g.fillRoundedRectangle(b, 6.f);
-    g.setColour(theme::line);
-    g.drawRoundedRectangle(b, 6.f, 1.f);
+    auto b = getLocalBounds().toFloat().reduced(0.5f, 3.5f);   // the same key, and the same height, as Reset beside it
+    panelparts::drawKey(g, b, over, down);
 
     // a tiny sidechain curve, the word, then a chevron
     static const juce::Path curve = curvePath(Envelope());
     auto icon = b.withTrimmedLeft(8.f).withWidth(20.f).withSizeKeepingCentre(20.f, 11.f);
     g.setColour(theme::text.withAlpha(over ? 1.f : 0.8f));
     g.strokePath(curve, juce::PathStrokeType(1.5f), toRect(icon));
-    g.setFont(fonts::semibold(12.f));
+    g.setFont(fonts::cond(14.f));
     g.setColour(theme::text);
     g.drawText("Presets", b.withTrimmedLeft(34.f).withTrimmedRight(18.f), juce::Justification::centredLeft, false);
 
@@ -377,7 +374,7 @@ namespace
         void paintOverChildren(juce::Graphics& g) override
         {
             g.setColour(theme::line.brighter(0.2f));
-            g.drawRoundedRectangle(panel->getBounds().toFloat().reduced(0.5f), 8.f, 1.f);
+            g.drawRoundedRectangle(panel->getBounds().toFloat().reduced(0.5f), 2.f, 1.f);
         }
         void mouseDown(const juce::MouseEvent& e) override { if (!panel->getBounds().contains(e.getPosition())) dismiss(); }
         bool keyPressed(const juce::KeyPress& k) override { if (k == juce::KeyPress::escapeKey) { dismiss(); return true; } return false; }

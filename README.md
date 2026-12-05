@@ -426,8 +426,8 @@ Source/
   PaperLookAndFeel.h    how everything is drawn: knobs, menus and the custom controls
   Presets.h             the factory curves and multiband presets (no JUCE)
   PresetMenu.*          the Presets popup and your saved presets
-  Fonts.h               the bundled Inter font
-Assets/Fonts/           Inter Regular and SemiBold, plus its license
+  Fonts.h               the bundled fonts: Inter, IBM Plex Sans Condensed and IBM Plex Mono
+Assets/Fonts/           the font files (Regular and SemiBold of each), plus their licenses
 tests/                  the test programs and the shared fake DAW
 docs/images/            screenshots used in this README
 .github/workflows/      CI: builds and tests on Windows and macOS
@@ -449,4 +449,4 @@ It is an independent, from-scratch implementation inspired by the workflow of Xf
 
 VST is a trademark of Steinberg Media Technologies GmbH. The VST3 SDK is used through JUCE.
 
-The interface font is [Inter](https://rsms.me/inter/) by Rasmus Andersson, bundled under the SIL Open Font License 1.1 (`Assets/Fonts/Inter-LICENSE.txt`).
+The interface fonts are [IBM Plex Sans Condensed and IBM Plex Mono](https://github.com/IBM/plex) by IBM, and [Inter](https://rsms.me/inter/) by Rasmus Andersson, all bundled under the SIL Open Font License 1.1 (see the license files in `Assets/Fonts/`).

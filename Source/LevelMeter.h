@@ -4,8 +4,7 @@
 #include "PaperLookAndFeel.h"
 #include "Fonts.h"
 
-// A studio-style peak meter: one narrow bar in a thin frame, cut into fine segments, with a clip lamp above it and its
-// name below. Placed at the same height as the graph, the bar spans exactly what the curve does, from 0% to 100%.
+// A studio-style peak meter: a column of LEDs, with a round clip LED above it and its name below. Placed at the same height as the graph, the bar spans exactly what the curve does, from 0% to 100%.
 // In Full Band the scale ends at 0 dB: the plugin can only turn the sound down there, so a full bar is the top, level
 // with the top of the curve. In Multiband, where re-summed bands and boosts can go over, it runs up to +6 dB, with a
 // bright line at 0 dB and a faintly red zone above it; whatever reaches into that zone is red.
@@ -28,80 +27,75 @@ public:
     const float topDb;                        // a full one
     static constexpr double lampHoldMs = 2000.0;
 
-    // Where the bar runs: the graph's plot has the same insets (10 above, 14 below), see EnvelopeEditor::plotBounds
+    // Where the bar runs: the graph's plot has the same insets (10 above, 14 below), see EnvelopeEditor::plotBounds.
+    // The two meters stand side by side: IN's bar on its right, OUT's on its left, IN's scale in the room on its left.
     juce::Rectangle<float> barArea() const
     {
-        return getLocalBounds().toFloat().withSizeKeepingCentre(7.f, (float) getHeight()).withTrimmedTop(10.f).withTrimmedBottom(14.f);
+        const float x = output ? 2.f : (float) getWidth() - 10.f;
+        return juce::Rectangle<float>(x, 10.f, 8.f, (float) getHeight() - 24.f);
     }
     bool isClipLampLit() const { return clipped; }
     int litSteps() const { return lit; }
 
+    // A column of LEDs, like a hardware meter: every LED is there all the time, dim in its own colour, and lights up
+    // as the level reaches it. Green, then yellow and orange near 0 dB, red above it. A round red clip LED on top.
     void paint(juce::Graphics& g) override
     {
         const auto b = getLocalBounds().toFloat();
-        g.setColour(theme::sub);
-        g.setFont(fonts::semibold(8.5f).withExtraKerningFactor(0.04f));
-        g.drawText(label, b.withTop(b.getBottom() - 11.f), juce::Justification::centred);
-
         const auto bar = barArea();
-        const auto frame = juce::Rectangle<float>(12.f, bar.getBottom() + 2.5f).withX(b.getCentreX() - 6.f);
+        g.setColour(theme::sub);
+        g.setFont(fonts::mono(8.5f));
+        g.drawText(label, juce::Rectangle<float>(bar.getCentreX() - 12.f, b.getBottom() - 11.f, 24.f, 11.f), juce::Justification::centred);
+
+        // the well behind the LEDs
+        const auto well = bar.expanded(2.f, 2.f);
         g.setColour(theme::bg);
-        g.fillRoundedRectangle(frame, 2.5f);
-        g.setColour(theme::line);
-        g.drawRoundedRectangle(frame.reduced(0.5f), 2.5f, 1.f);
+        g.fillRect(well);
 
-        const auto lamp = bar.withY(2.5f).withHeight(5.f); // in the room above the bar
-        const auto inside = bar;
-        g.setColour(clipped ? theme::levelOver : theme::levelOver.withAlpha(theme::dark ? 0.2f : 0.18f));
-        g.fillRect(lamp);
-
-        const bool hasRoomAbove = topDb > 0.f;
-        auto yOf = [&](float db) { return std::floor(inside.getBottom() - inside.getHeight() * (db - bottomDb) / (topDb - bottomDb)); };
+        auto yOf = [&](float db) { return bar.getBottom() - bar.getHeight() * (db - bottomDb) / (topDb - bottomDb); };
+        const float level = bottomDb + (float) lit * stepDb;
+        auto colourAt = [](float db) {
+            return db > 0.f ? theme::levelOver : db > -4.f ? theme::levelNear : db > -9.f ? theme::levelHigh
+                 : db > -18.f ? theme::levelNormal : theme::levelLow;
+        };
+        auto led = [&](juce::Rectangle<float> cell, float loDb, float hiDb) {
+            const auto colour = colourAt(0.5f * (loDb + hiDb));
+            const bool on = level >= 0.5f * (loDb + hiDb);
+            g.setColour(on ? (theme::dark ? colour.brighter(0.15f) : colour) : colour.withAlpha(theme::dark ? 0.16f : 0.22f));
+            g.fillRect(cell);
+            if (on) { g.setColour(juce::Colours::white.withAlpha(0.25f)); g.fillRect(cell.withHeight(1.f)); }
+        };
+        constexpr float pitch = 5.f, cellH = 3.f;
         const float zeroY = yOf(0.f);
-        if (hasRoomAbove)
+        for (float y = zeroY; y - pitch >= bar.getY() - 0.01f; y -= pitch)   // above 0 dB (Multiband)
+            led({ bar.getX(), y - cellH, bar.getWidth(), cellH }, 0.f + (zeroY - y) / bar.getHeight() * (topDb - bottomDb),
+                0.f + (zeroY - y + pitch) / bar.getHeight() * (topDb - bottomDb));
+        for (float y = zeroY; y + pitch <= bar.getBottom() + 0.01f; y += pitch) // from 0 dB down
         {
-            g.setColour(theme::levelOver.withAlpha(theme::dark ? 0.14f : 0.12f));
-            g.fillRect(inside.withBottom(zeroY));
+            const float hi = (bar.getBottom() - y) / bar.getHeight() * (topDb - bottomDb) + bottomDb;
+            led({ bar.getX(), y + pitch - cellH, bar.getWidth(), cellH }, hi - pitch / bar.getHeight() * (topDb - bottomDb), hi);
         }
 
-        // the scale beside the bar: quiet ticks at -6, -12 and -24 dB, a longer bright one at 0 dB
-        g.setColour(theme::muted.withAlpha(0.8f));
-        for (const float db : { -6.f, -12.f, -24.f })
-        {
-            g.fillRect(juce::Rectangle<float>(frame.getX() - 3.f, yOf(db), 2.f, 1.f));
-            g.fillRect(juce::Rectangle<float>(frame.getRight() + 1.f, yOf(db), 2.f, 1.f));
-        }
-        if (hasRoomAbove)
-        {
-            g.setColour(theme::text);
-            g.fillRect(juce::Rectangle<float>(frame.getX() - 5.f, zeroY, 5.f, 1.f));
-            g.fillRect(juce::Rectangle<float>(frame.getRight(), zeroY, 5.f, 1.f));
-        }
+        // the clip LED: round, above the column
+        const auto lamp = juce::Rectangle<float>(7.f, 7.f).withCentre({ bar.getCentreX(), 4.5f });
+        g.setColour(theme::bg);
+        g.fillEllipse(lamp.expanded(1.5f));
+        g.setColour(clipped ? theme::levelOver.brighter(0.2f) : theme::levelOver.withAlpha(0.22f));
+        g.fillEllipse(lamp);
+        if (clipped) { g.setColour(juce::Colours::white.withAlpha(0.5f)); g.fillEllipse(lamp.reduced(2.5f).translated(-0.75f, -0.75f)); }
 
-        if (lit > 0)
+        // the printed scale: numbers left of IN, ticks right of OUT
+        g.setFont(fonts::mono(8.f));
+        for (const float db : { 6.f, 0.f, -6.f, -12.f, -24.f, -36.f })
         {
-            auto at = [](float db) { return (double) juce::jlimit(0.f, 1.f, (db - bottomDb) / -bottomDb); };
-            juce::ColourGradient fill(theme::levelLow, 0.f, inside.getBottom(), theme::levelNear, 0.f, zeroY, false);
-            fill.addColour(at(-18.f), theme::levelNormal);
-            fill.addColour(at(-9.f), theme::levelNormal);
-            fill.addColour(at(-6.f), theme::levelHigh);
-            fill.addColour(at(-2.f), theme::levelNear);
-            const float top = inside.getBottom() - inside.getHeight() * (float) juce::jmin(lit, steps()) / (float) steps();
-            g.setGradientFill(fill);
-            g.fillRect(inside.withTop(juce::jmax(top, zeroY)));
-            if (top < zeroY) // over: that part is plain red
-            {
-                g.setColour(theme::levelOver);
-                g.fillRect(inside.withTop(top).withBottom(zeroY));
-            }
-            g.setColour(theme::bg.withAlpha(0.85f)); // fine segments: a 1 px cut every 3 px
-            for (float y = inside.getBottom() - 3.f; y > top; y -= 3.f)
-                g.fillRect(juce::Rectangle<float>(inside.getX(), y, inside.getWidth(), 1.f));
-        }
-        if (hasRoomAbove)
-        {
-            g.setColour(theme::text.withAlpha(0.75f)); // the 0 dB line stays visible over the bar
-            g.fillRect(juce::Rectangle<float>(inside.getX(), zeroY, inside.getWidth(), 1.f));
+            if (db > topDb) continue;
+            const float y = std::round(yOf(db));
+            g.setColour(db == 0.f ? theme::text : theme::sub);
+            if (!output)
+                g.drawText(db > 0.f ? "+6" : juce::String((int) -db), juce::Rectangle<float>(0.f, y - 4.5f, bar.getX() - 3.f, 9.f),
+                           juce::Justification::centredRight, false);
+            else
+                g.fillRect(juce::Rectangle<float>(well.getRight() + 1.f, y - 0.5f, db == 0.f ? 4.f : 2.5f, 1.f));
         }
     }
 

@@ -89,12 +89,8 @@ public:
     {
         const bool on = getToggleState();
         const auto ctr = getLocalBounds().toFloat().getCentre();
-        if (on) // a filled chip says "linked" at a glance
-        {
-            g.setColour(theme::accent);
-            g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1.f), theme::size::radius);
-        }
-        auto c = on ? theme::onAccent : theme::sub.withAlpha(isMouseOver() ? 0.9f : 0.6f);
+        // linked: the chain is lit, like a lamp
+        auto c = on ? theme::lit : theme::sub.withAlpha(isMouseOver() ? 0.9f : 0.6f);
         g.setColour(c);
         for (int s = -1; s <= 1; s += 2)
         {

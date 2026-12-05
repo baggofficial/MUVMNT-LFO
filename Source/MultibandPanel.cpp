@@ -9,9 +9,9 @@ namespace
     constexpr float lineReach = 6.f;   // how close to a band's line counts as on it
     constexpr float splitReach = 10.f; // and to a split line
     constexpr float nameInset = 14.f;  // band names start clear of the split line's reach
-    juce::String bandName(int band) { return band == 0 ? "LOW" : band == 1 ? "MID" : "HIGH"; }
+    juce::String bandName(int band) { return band == 0 ? "Low" : band == 1 ? "Mid" : "High"; }
 
-    juce::Font bandNameFont() { return fonts::semibold(theme::type::label).withExtraKerningFactor(0.09f); }
+    juce::Font bandNameFont() { return fonts::condBold(14.f); }
 
     juce::String hzText(double hz)
     {
@@ -385,8 +385,9 @@ void BandStrip::openSlopeMenu(int split)
 
 void BandStrip::paint(juce::Graphics& g)
 {
+    theme::ScreenScope screen; // the strip is part of the black screen in both themes
     g.setColour(theme::bg);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), theme::size::radius);
+    g.fillRect(getLocalBounds());
 
     int count = 0;
     const auto regs = regions(count);

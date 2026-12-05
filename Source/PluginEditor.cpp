@@ -18,21 +18,21 @@ static juce::PropertiesFile::Options uiPrefsOptions()
     return o;
 }
 
-static constexpr bool defaultDark = true; // dark mode is the default look
+static constexpr bool defaultDark = true; // graphite is the default look
 
 static bool loadDarkPreference()
 {
     if (!usePrefs()) return defaultDark;
     juce::PropertiesFile f(uiPrefsOptions());
-    return f.getBoolValue("dark", defaultDark);
+    return f.getBoolValue("darkTheme", defaultDark); // a new key: choices saved while light was the default are not carried over
 }
 
 // Width a switch with a text label needs (the label sits left of the switch, see PaperLookAndFeel::drawToggleButton)
 static int toggleWidth(const juce::String& text)
 {
     juce::GlyphArrangement ga;
-    ga.addLineOfText(fonts::regular(13.f), text, 0.f, 0.f);
-    return (int) std::ceil(ga.getBoundingBox(0, -1, true).getWidth()) + 6 + 30 + 2;
+    ga.addLineOfText(fonts::condBold(14.f), text, 0.f, 0.f);
+    return (int) std::ceil(ga.getBoundingBox(0, -1, true).getWidth()) + 9 + 7 + 4;   // lamp, gap, name (see drawToggleButton)
 }
 
 static juce::Point<int> loadSizePreference()
@@ -70,7 +70,7 @@ static void saveDarkPreference(bool dark)
 {
     if (!usePrefs()) return;
     juce::PropertiesFile f(uiPrefsOptions());
-    f.setValue("dark", dark);
+    f.setValue("darkTheme", dark);
     f.saveIfNeeded();
 }
 
@@ -178,7 +178,6 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     addAndMakeVisible(reset);
 
     addAndMakeVisible(brand);
-    reset.getProperties().set("quiet", true); // an action on the curve, not the most important thing on screen
     addAndMakeVisible(themeBtn);
     addAndMakeVisible(fpsBtn);
     fpsBtn.onClick = [this] { setFrameRate(thirtyFps ? 60 : 30); };
@@ -414,12 +413,13 @@ void FreeLfoEditor::resized()
 
     // ---- first bar, global:  MUVMNT LFO  ...  undo redo | fps, light/dark | bypass
     brand.setBounds(top.removeFromLeft(BrandMark::width));
-    bypassBtn.setBounds(top.removeFromRight(32).withSizeKeepingCentre(32, 26));   // the top right corner, in both tabs
-    divide(top, true);
-    themeBtn.setBounds(top.removeFromRight(24).withSizeKeepingCentre(22, 22));
-    top.removeFromRight(sz::gap);
-    fpsBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 25));
-    divide(top, true);
+    // printed words (and the undo / redo arrows) on the rail, grouped by space alone: no boxes
+    bypassBtn.setBounds(top.removeFromRight(84));   // the top right corner, in both tabs
+    top.removeFromRight(2 * sz::groupGap);
+    themeBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
+    top.removeFromRight(sz::groupGap);
+    fpsBtn.setBounds(top.removeFromRight(50));
+    top.removeFromRight(2 * sz::groupGap);
     redoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
     undoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
 
@@ -431,9 +431,9 @@ void FreeLfoEditor::resized()
     if (mb)
     {
         divide(tools, false);
-        mbPanel.bandsBox.setBounds(tools.removeFromLeft(narrow ? 76 : 92).reduced(0, 2));
+        mbPanel.bandsBox.setBounds(tools.removeFromLeft(narrow ? 76 : 92).reduced(0, 3));   // every key in this bar is 22 high
         tools.removeFromLeft(narrow ? 4 : together);
-        mbPanel.engineBox.setBounds(tools.removeFromLeft(narrow ? 98 : 112).reduced(0, 2));
+        mbPanel.engineBox.setBounds(tools.removeFromLeft(narrow ? 98 : 112).reduced(0, 3));
     }
     reset.setBounds(tools.removeFromRight(narrow && mb ? 82 : 88).reduced(0, 3));
     tools.removeFromRight(narrow && mb ? 4 : together);
@@ -479,11 +479,11 @@ void FreeLfoEditor::resized()
         separators.push_back({ k.getX(), k.getY() + 18, 1, 48 });
         kickHeading.setBounds(k.removeFromTop(controls::captionH));
         // the three under the heading, centred in the space the dials and their values take
-        auto all = k.withSizeKeepingCentre(kicktool::buttonWidth, 3 * kicktool::buttonHeight + 2 * kicktool::buttonGap).translated(0, 1);
-        kickSafeBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
-        all.removeFromTop(kicktool::buttonGap);
+        auto all = k.withSizeKeepingCentre(kicktool::buttonWidth, 3 * kicktool::buttonHeight + kicktool::pairGap + kicktool::groupGap);
+        kickSafeBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));       // Simple and Detailed: one pair
+        all.removeFromTop(kicktool::pairGap);
         kickPreciseBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
-        all.removeFromTop(kicktool::buttonGap);
+        all.removeFromTop(kicktool::groupGap);                                 // Maximize: apart, a different job
         kickMaxBtn.setBounds(all.removeFromTop(kicktool::buttonHeight));
     }
 
@@ -500,6 +500,9 @@ void FreeLfoEditor::resized()
         curve.setBounds(area);
     }
 
+    // the knobs in their groups, marked like the kick tool: timing | shape (depth, smooth, offset) | the view
+    for (const int i : { 1, 4 })
+        separators.push_back({ column.knob[(size_t) i].getX(), column.knob[(size_t) i].getY() + 18, 1, 48 });
     controls::place(rateL, rate, column.knob[0], controls::leadDial);
     controls::placeRateExtras(mode, dotBtn, tripBtn, column.knob[0]);
     controls::place(depthL, depth, column.knob[1], controls::leadDial);

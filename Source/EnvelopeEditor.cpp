@@ -283,39 +283,46 @@ std::array<juce::String, 4> EnvelopeEditor::positionLabels() const
 void EnvelopeEditor::renderGrid(juce::Graphics& g)
 {
     auto area = getLocalBounds().toFloat();
-    g.setColour(theme::bg);
-    g.fillRoundedRectangle(area, theme::size::radius);
-    g.setColour(theme::line);
-    g.drawRoundedRectangle(area.reduced(0.5f), theme::size::radius, theme::size::border);
+    g.setColour(theme::bg);   // an open display: no frame, just the darker screen
+    g.fillRect(area);
 
-    // grid
+    // grid: a line for every division, every quarter of the cycle and the middle a bit stronger
     const int gx = gridX(), gy = gridY();
-    const int strong = juce::jmax(1, gx / 4); // every quarter of the cycle is a bit stronger
-    // A 1 px line centred between two pixels is smeared over both and looks weak: snap lines onto whole pixels
-    auto crisp = [](float v) { return std::floor(v) + 0.5f; };
+    const int strong = juce::jmax(1, gx / 4);
+    const int strongY = juce::jmax(1, gy / 2);
+    auto snap = [](float v) { return std::round(v); };
+    auto crisp = [](float v) { return std::floor(v) + 0.5f; }; // a 1 px line on a whole pixel, not smeared over two
     for (int i = 0; i <= gx; ++i)
     {
         g.setColour(i % strong == 0 ? theme::gridMajor() : theme::gridMinor());
         auto a = toScreen((float) i / gx, 0.f), b = toScreen((float) i / gx, 1.f);
         g.drawLine(crisp(a.x), a.y, crisp(b.x), b.y, 1.f);
     }
-    const int strongY = juce::jmax(1, gy / 2); // the middle and the top / bottom edges
     for (int i = 0; i <= gy; ++i)
     {
         g.setColour(i % strongY == 0 ? theme::gridMajor() : theme::gridMinor());
         auto a = toScreen(0.f, (float) i / gy), b = toScreen(1.f, (float) i / gy);
         g.drawLine(a.x, crisp(a.y), b.x, crisp(b.y), 1.f);
     }
+    // the ruler under the graph: a tick per division, a longer one at each quarter
+    for (int i = 0; i <= gx; ++i)
+    {
+        const auto p = toScreen((float) i / gx, 0.f);
+        const bool quarter = i % strong == 0;
+        g.setColour(quarter ? theme::sub.withAlpha(0.7f) : theme::gridMajor());
+        g.fillRect(snap(p.x) - 0.5f, snap(p.y) + 3.f, 1.f, quarter ? 6.f : 3.f);
+    }
 
     // very small note values under the graph, to find your way in the cycle (drawn at the quarters, whatever the grid is)
     const auto labels = positionLabels();
-    g.setFont(fonts::regular(theme::type::axis));
+    g.setFont(fonts::mono(theme::type::axis));
     g.setColour(theme::sub);
     for (int k = 1; k <= 4; ++k)
     {
         const auto at = toScreen((float) k / 4.f, 0.f);
-        const auto box = juce::Rectangle<float>(48.f, 10.f).withPosition(k == 4 ? at.x - 48.f : at.x - 24.f, area.getBottom() - 10.5f);
-        g.drawText(labels[(size_t) (k - 1)], box, k == 4 ? juce::Justification::centredRight : juce::Justification::centred, false);
+        // like a ruler: each value sits just beside its tick (the last one before it)
+        const auto box = juce::Rectangle<float>(60.f, 10.f).withPosition(k == 4 ? at.x - 64.f : at.x + 4.f, area.getBottom() - 11.f);
+        g.drawText(labels[(size_t) (k - 1)], box, k == 4 ? juce::Justification::centredRight : juce::Justification::centredLeft, false);
     }
 }
 
@@ -492,9 +499,9 @@ void EnvelopeEditor::drawViewLabel(juce::Graphics& g, const juce::String& text, 
 {
     const auto plot = plotBounds();
     const auto box = juce::Rectangle<float>(plot.getX() + 5.f, plot.getBottom() - 30.f, juce::jmin(300.f, plot.getWidth() - 10.f), 15.f);
-    g.setFont(fonts::semibold(theme::type::axis));
+    g.setFont(fonts::mono(theme::type::axis));
     g.setColour(theme::bg.withAlpha(0.75f * alpha));
-    g.fillRoundedRectangle(box.withWidth(juce::GlyphArrangement::getStringWidth(fonts::semibold(theme::type::axis), text) + 10.f), 3.f);
+    g.fillRect(box.withWidth(juce::GlyphArrangement::getStringWidth(fonts::mono(theme::type::axis), text) + 10.f));
     g.setColour(theme::text.withAlpha(0.85f * alpha));
     g.drawText(text, box.withTrimmedLeft(5.f), juce::Justification::centredLeft, false);
 }
@@ -615,19 +622,16 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
     {
         const float yTop = toScreen(0.f, 1.f).y, yBottom = toScreen(0.f, 0.f).y;
         const float strength = slot == 0 ? 0.45f : 0.85f; // the neutral Single curve needs less fill than a coloured one
-        juce::ColourGradient fade(curveColour.withAlpha((theme::dark ? 0.30f : 0.24f) * strength), 0.f, yTop,
-                                  curveColour.withAlpha(theme::dark ? 0.03f : 0.02f), 0.f, yBottom, false);
-        g.setGradientFill(fade);
+        juce::ignoreUnused(yTop, yBottom);
+        g.setColour(curveColour.withAlpha(0.13f * strength)); // a flat, faint fill: the area the sound passes through
         g.fillPath(fill);
     }
     // A contrasting halo under the line (dark on the dark theme, light on the light one) so the curve stays readable
     // on top of a waveform; one faint, narrow glow for depth. All of this is cached, no per-frame cost.
     g.setColour((theme::dark ? juce::Colours::black : juce::Colours::white).withAlpha(0.65f));
-    g.strokePath(line, juce::PathStrokeType(5.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(curveColour.withAlpha(theme::dark ? 0.16f : 0.09f));
-    g.strokePath(line, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(line, juce::PathStrokeType(6.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(theme::dark && slot > 0 ? curveColour.brighter(0.2f) : curveColour);
-    g.strokePath(line, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(line, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     // Actual output gain: the curve after depth, smoothing and phase offset, as the audio thread will apply it.
     // Only drawn when it differs from the curve itself.
@@ -679,12 +683,13 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
                 if (!handleVisible(pt, kind)) continue;
                 const auto h = handleScreen(pt, kind);
                 const bool active = dragKind == kind && pt == selected;
-                g.setColour(tangent.withAlpha(0.95f));
-                g.drawLine(origin.x, origin.y, h.x, h.y, 1.4f);
+                g.setColour(tangent.withAlpha(0.85f));
+                g.drawLine(origin.x, origin.y, h.x, h.y, 1.f);
+                const auto dot = juce::Rectangle<float>(9.f, 9.f).withCentre(h);   // round, as in After Effects
+                g.setColour(theme::bg);
+                g.fillEllipse(dot.expanded(1.5f));
                 g.setColour(active ? tangent.brighter(0.4f) : tangent);
-                g.fillEllipse(h.x - 4.5f, h.y - 4.5f, 9.f, 9.f);
-                g.setColour(tangent.darker(0.55f).withAlpha(0.9f));
-                g.drawEllipse(h.x - 4.5f, h.y - 4.5f, 9.f, 9.f, 1.f);
+                g.fillEllipse(dot);
             }
         }
     }
@@ -693,18 +698,13 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
     for (int i = 0; i < (int) env.points.size() && !controlsHidden; ++i)
     {
         auto p = toScreen(env.points[(size_t) i].x, env.points[(size_t) i].y);
-        {   // a soft shadow: where two points nearly cover each other, the top one's falls on the one beneath and shows both
-            const juce::Point<float> c(p.x, p.y + 0.75f);
-            juce::ColourGradient shade(juce::Colours::black.withAlpha(theme::dark ? 0.75f : 0.35f), c.x, c.y,
-                                       juce::Colours::transparentBlack, c.x + 10.f, c.y, true);
-            shade.addColour(0.6, juce::Colours::black.withAlpha(theme::dark ? 0.6f : 0.28f));
-            g.setGradientFill(shade);
-            g.fillEllipse(c.x - 10.f, c.y - 10.f, 20.f, 20.f);
-        }
-        g.setColour(i == selected ? mainColour() : theme::panel);
-        g.fillEllipse(p.x - 5.5f, p.y - 5.5f, 11.f, 11.f);
-        g.setColour(mainColour());
-        g.drawEllipse(p.x - 5.5f, p.y - 5.5f, 11.f, 11.f, 2.f);
+        // a small square; a dark border around it keeps two points that nearly cover each other apart
+        const auto box = juce::Rectangle<float>(10.f, 10.f).withCentre(p);
+        g.setColour(theme::bg);
+        g.fillRect(box.expanded(1.5f));
+        g.setColour(i == selected ? theme::handle : mainColour());
+        g.fillRect(box);
+        if (i != selected) { g.setColour(theme::bg); g.fillRect(box.reduced(2.f)); }
     }
 
     // Simple mode: one diamond per segment, sitting on the curve
@@ -855,9 +855,9 @@ void EnvelopeEditor::paint(juce::Graphics& g)
         const float width = juce::jmin(470.f, (float) getWidth() - 16.f);
         const auto note = juce::Rectangle<float>(width, 26.f).withCentre({ (float) getWidth() * 0.5f, 29.f });
         g.setColour(theme::panel.withAlpha(0.96f));
-        g.fillRoundedRectangle(note, 6.f);
+        g.fillRoundedRectangle(note, 2.f);
         g.setColour(theme::amber);
-        g.drawRoundedRectangle(note, 6.f, 1.2f);
+        g.drawRoundedRectangle(note, 2.f, 1.2f);
         g.setColour(theme::text);
         g.setFont(fonts::regular(12.f));
         g.drawFittedText(noteText, note.reduced(6.f, 0.f).toNearestInt(), juce::Justification::centred, 2, 0.85f);

@@ -64,7 +64,7 @@ namespace controls
     inline void placeChain(juce::Component& chain, const juce::Label& caption)
     {
         juce::GlyphArrangement text;
-        text.addLineOfText(fonts::semibold(theme::type::label).withExtraKerningFactor(0.09f), caption.getText().toUpperCase(), 0.f, 0.f);
+        text.addLineOfText(fonts::cond(theme::type::label), caption.getText(), 0.f, 0.f);
         const int width = (int) std::ceil(text.getBoundingBox(0, -1, true).getWidth());
         chain.setBounds(caption.getBounds().getCentreX() + width / 2 + 3, caption.getY() - 1, 18, 18);
     }

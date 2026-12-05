@@ -172,15 +172,15 @@ public:
         const auto b = getLocalBounds().toFloat();
         const float top = b.getY() + 10.f, h = b.getHeight() - 24.f;   // the same vertical scale as the graph
         g.setColour(theme::bg);
-        g.fillRoundedRectangle(b, 5.f);
+        g.fillRect(b);
         auto yOf = [&](float v) { return top + (1.f - (0.5f + 0.5f * juce::jlimit(-1.f, 1.f, v))) * h; };
 
         // a quiet track with a zero line, no frame; only the arrows carry colour
         g.setColour(theme::gridMajor());
-        g.fillRoundedRectangle(juce::Rectangle<float>(b.getCentreX() - 1.f, top, 2.f, h), 1.f);
+        g.fillRect(juce::Rectangle<float>(b.getCentreX() - 1.f, top, 2.f, h));
         g.setColour(theme::sub.withAlpha(0.7f));
         g.drawHorizontalLine((int) yOf(0.f), b.getX() + 3.f, b.getRight() - 3.f);
-        g.setFont(fonts::regular(8.5f));
+        g.setFont(fonts::mono(8.5f));
         g.drawText("+1", b.withHeight(10.f), juce::Justification::centred);
         g.drawText("-1", b.withTop(b.getBottom() - 10.f), juce::Justification::centred);
 

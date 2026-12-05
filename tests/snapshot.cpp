@@ -662,7 +662,7 @@ static bool headerRegression()
                 if (dynamic_cast<ThemeToggle*>(child)) theme = child;
                 if (dynamic_cast<PresetButton*>(child)) preset = child;
                 if (dynamic_cast<BypassButton*>(child)) bypass = child;
-                if (auto* t = dynamic_cast<juce::TextButton*>(child)) if (t->getButtonText() == "Reset Curve") reset = child;
+                if (auto* t = dynamic_cast<juce::TextButton*>(child)) if (t->getButtonText() == "Reset curve") reset = child;
                 if (auto* slider = dynamic_cast<juce::Slider*>(child)) if (slider->isBar()) grid = child;
             }
             if (!(brand && theme && preset && bypass && reset && grid)) { found = false; continue; }
@@ -898,7 +898,7 @@ static void designShots(const juce::File& dir)
     }
 }
 
-// The grid is easy to see: a line is clearly different from the background between lines, in both themes.
+// The grid is easy to see: its lines are clearly different from the background, in both themes.
 static bool gridContrastRegression()
 {
     FreeLfoProcessor p;
@@ -916,12 +916,16 @@ static bool gridContrastRegression()
     {
         theme::setDark(dark);
         auto img = ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.0f);
-        const int y = 120;                                // lines at 10/16 (minor) and 12/16 (major): clear of the playhead trail
+        // look down the lines at 10/16 (minor) and 12/16 (major), away from the top, middle and bottom rows
         const int majorX = (int) std::round(10.f + 0.75f * 580.f), minorX = (int) std::round(10.f + (10.f / 16.f) * 580.f), emptyX = majorX + 14;
-        const float bgLuma = img.getPixelAt(emptyX, y).getBrightness();
-        auto strongest = [&](int cx) { // a 1 px line can straddle two pixel columns: take the strongest of the neighbourhood
+        const float bgLuma = img.getPixelAt(emptyX, 120).getBrightness();
+        auto strongest = [&](int cx) { // the strongest dot near this column
             float best = 0.f;
-            for (int dx = -1; dx <= 1; ++dx) best = std::max(best, std::fabs(img.getPixelAt(cx + dx, y).getBrightness() - bgLuma));
+            for (int y = 24; y < 272; ++y)
+            {
+                if (std::abs(y - 148) < 8) continue;
+                for (int dx = -1; dx <= 1; ++dx) best = std::max(best, std::fabs(img.getPixelAt(cx + dx, y).getBrightness() - bgLuma));
+            }
             return best;
         };
         const float major = strongest(majorX), minor = strongest(minorX);
@@ -1956,6 +1960,7 @@ struct ReadmeShot
         p.prepareToPlay(48000.0, 256);
         ed.reset(p.createEditor());
         ed->setSize(960, 610);
+        static_cast<FreeLfoEditor&>(*ed).setDarkMode(true, false); // the *-dark pictures; light is the default now
     }
     void block()
     {

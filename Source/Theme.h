@@ -39,30 +39,62 @@ namespace theme
     inline juce::Colour gridStrong; // quarters of the cycle, the middle and the edges
     inline juce::Colour gridFine;
 
+    // ---- the hardware look: a faceplate with printed (silkscreened) labels and scales, pointer knobs, and a black screen
+    inline juce::Colour lit;      // indicator lamps: a switch that is on
+    inline juce::Colour knob;     // the body of a knob
+    inline juce::Colour knobRim;
+    inline juce::Colour pointer;  // the line on a knob
+    inline juce::Colour keycap;   // push buttons (Auto Curve)
+    inline juce::Colour onKeycap;
+    inline const juce::Colour lcdBg { 0xff0d0a02 }, lcdText { 0xfff2c94c }; // the value readouts, the same in both themes
+
+    // Every colour of one theme. Dark: warm graphite. Light: a warm grey faceplate, with light screens too (the graph,
+    // the meters); only the frequency strip stays dark in both: see ScreenScope.
+    struct Palette
+    {
+        juce::uint32 window, bg, panel, raised, line, track, text, sub, muted, accent, onAccent, amber, handle,
+                     dialTop, dialBottom, dialTrack, gridStrong, gridFine, lit, knob, knobRim, pointer, keycap, onKeycap;
+    };
+    // dialTop is a knob's skirt, knob its cap
+    inline const Palette darkPalette {   // warm graphite
+        0xff1f1d1b, 0xff141311, 0xff24221f, 0xff2d2a27, 0xff36332e, 0xff2c2a26, 0xffece6dc, 0xffa8a196, 0xff6b665e,
+        0xffece6dc, 0xff1a1816, 0xfff2c94c, 0xfff2c94c,
+        0xff302d29, 0xff302d29, 0xff4a463f, 0xff3e3a35, 0xff272522,
+        0xffece6dc, 0xff46423c, 0xff5a554d, 0xffece6dc, 0xff2d2a27, 0xffece6dc };   // lit: neutral, yellow is kept for editing
+    inline const Palette lightPalette {  // warm light grey
+        0xffd9d6cf, 0xffcac6bd, 0xffd9d6cf, 0xffe7e4dd, 0xffb3afa6, 0xffc4c0b7, 0xff151515, 0xff4f4c46, 0xff858178,
+        0xff151515, 0xfff0ede6, 0xffc99700, 0xffd49d00,
+        0xff2b2a28, 0xff2b2a28, 0xff8c887f, 0xffa7a399, 0xffb9b5ac,
+        0xff151515, 0xff3a3835, 0xff4a4844, 0xfff2f2f2, 0xff2b2a28, 0xfff0ede6 };
+
+    inline void applyPalette(const Palette& p)
+    {
+        auto c = [](juce::uint32 v) { return juce::Colour(v); };
+        window = c(p.window); bg = c(p.bg); panel = c(p.panel); raised = c(p.raised); line = c(p.line); track = c(p.track);
+        text = c(p.text); sub = c(p.sub); muted = c(p.muted); accent = c(p.accent); onAccent = c(p.onAccent);
+        amber = c(p.amber); handle = c(p.handle); dialTop = c(p.dialTop); dialBottom = c(p.dialBottom); dialTrack = c(p.dialTrack);
+        gridStrong = c(p.gridStrong); gridFine = c(p.gridFine); lit = c(p.lit); knob = c(p.knob); knobRim = c(p.knobRim);
+        pointer = c(p.pointer); keycap = c(p.keycap); onKeycap = c(p.onKeycap);
+    }
+
     inline void setDark(bool on)
     {
         dark = on;
-        auto c = [on](juce::uint32 darkValue, juce::uint32 lightValue) { return juce::Colour(on ? darkValue : lightValue); };
-        window     = c(0xff0b0d10, 0xffdfe2e6);
-        bg         = c(0xff0e1115, 0xfff1f3f5);
-        panel      = c(0xff12161b, 0xfffafbfc);
-        raised     = c(0xff181d24, 0xffffffff);
-        line       = c(0xff2a3038, 0xffc9ced6);
-        track      = c(0xff272d36, 0xffd8dce2);
-        text       = c(0xffe8ebef, 0xff161a20);
-        sub        = c(0xff929aa5, 0xff565e6a);
-        muted      = c(0xff606975, 0xff8a919b);
-        accent     = c(0xffdce4ee, 0xff222a35);
-        onAccent   = c(0xff0b0d10, 0xffffffff);
-        amber      = c(0xfff2c94c, 0xffc99700);
-        handle     = c(0xffeab308, 0xffd49d00); // the yellow tangent handles of After Effects' graph editor
-        dialTop    = c(0xff21272f, 0xffffffff); // the face of a knob, lit from above
-        dialBottom = c(0xff171b22, 0xffeceef1);
-        dialTrack  = c(0xff333b46, 0xffc6ccd4);
-        gridStrong = c(0xff414955, 0xffb4bac3);
-        gridFine   = c(0xff29303a, 0xffd6dae0);
+        applyPalette(on ? darkPalette : lightPalette);
         ++version;
     }
+
+    // The screen is black in both themes. Whatever draws on it (the graph, the frequency strip, the meters) opens one of
+    // these at the top of its paint(): in the light theme it switches every colour to the dark theme's until the end of
+    // that paint(), without telling cached drawings that the theme changed.
+    struct ScreenScope
+    {
+        ScreenScope() : swapped(!dark) { if (swapped) { applyPalette(darkPalette); dark = true; } }
+        ~ScreenScope() { if (swapped) { applyPalette(lightPalette); dark = false; } }
+        ScreenScope(const ScreenScope&) = delete;
+        ScreenScope& operator=(const ScreenScope&) = delete;
+        const bool swapped;
+    };
     namespace detail { inline const bool initialised = (setDark(true), true); }
 
     // ---- frequency bands: low coral, mid teal, high blue
@@ -100,8 +132,8 @@ namespace theme
     // ---- sizes (logical pixels)
     namespace size
     {
-        constexpr float radius = 5.f;        // wells, buttons, popups
-        constexpr float radiusSmall = 4.f;   // chips
+        constexpr float radius = 2.f;        // wells, buttons, popups: nearly square, like machined parts
+        constexpr float radiusSmall = 1.5f;  // chips
         constexpr float border = 1.f;
         constexpr int edge = 14;             // window edge to content
         constexpr int top = 4;               // above the first bar
@@ -112,12 +144,12 @@ namespace theme
         constexpr int groupGap = 16;         // between groups
     }
 
-    // ---- type sizes (Inter, bundled; see Fonts.h)
+    // ---- type sizes (bundled fonts; see Fonts.h)
     namespace type
     {
-        constexpr float wordmark = 18.f;
+        constexpr float wordmark = 19.f;
         constexpr float descriptor = 11.f;
-        constexpr float label = 10.5f;       // small uppercase captions
+        constexpr float label = 12.5f;       // the names over the knobs (IBM Plex Sans Condensed)
         constexpr float control = 13.f;      // buttons, dropdowns, menus
         constexpr float value = 13.f;
         constexpr float axis = 9.5f;         // note values under the graph

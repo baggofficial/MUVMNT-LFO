@@ -53,7 +53,7 @@ private:
     PresetButton presetBtn;
     std::unique_ptr<juce::Component> presetPopup; // the open preset popup (a layer inside this window), if any
     juce::TooltipWindow tooltipWindow { this, 500 }; // the icon buttons explain themselves on hover
-    juce::TextButton reset { "Reset Curve" };
+    juce::TextButton reset { "Reset curve" };
     ModeSwitchButton modeSwitch;   // Single <-> Multiband
     TrimKnob inTrim, outTrim;      // input / output gain, right under the meters
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> inTrimA, outTrimA;
