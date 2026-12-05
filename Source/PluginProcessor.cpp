@@ -85,7 +85,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
                                                     NormalisableRange<float>(-24.f, 24.f, 0.1f), 0.f,
                                                     AudioParameterFloatAttributes().withLabel("dB")));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID { "clip", 1 }, "Output Clipper", StringArray { "Off", "Soft", "Hard" }, 0));
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID { "mbEngine", 1 }, "Multiband Type", StringArray { "Crossover", "Dynamic EQ" }, 0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID { "mbEngine", 1 }, "Multiband Type", StringArray { "Crossover", "Dynamic EQ", "Linear phase" }, 0));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID { "mbBands", 1 }, "Bands", StringArray { "2 bands", "3 bands" }, 1));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID { "xLow", 1 }, "Low Split",
                                                 NormalisableRange<float>(40.f, 12000.f, 1.f, 0.3f), 200.f));
@@ -263,6 +263,11 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     smoothedGain = 1.f;
     for (auto& sl : slots) sl.audioVersion = -1;
     crossover.prepare(sampleRate);
+    linCrossover.prepare(sampleRate);
+    dryDelay.prepare(linCrossover.latency());
+    scDelay.prepare(linCrossover.latency());
+    scDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
+    setLatencySamples(wantedLatency());
     dynEq.reset(); scDynEq.reset();
     scCrossover.prepare(sampleRate);
     for (int b = 0; b < 3; ++b) { bandFreePhase[b] = 0.0; bandSmoothed[b] = 1.f; bandLastBin[b] = -1; laneSigValid[b] = false; laneDeclick[b] = 0; gate[b] = 1.f; }
@@ -508,8 +513,19 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     auto mainBuf = getBusBuffer(buffer, false, 0);
     const int nch = mainBuf.getNumChannels();
 
+    // The dry sound runs through the same delay as the Linear phase bands, so bypass never moves the sound in time.
+    // The line is fed all the time (cheap), so switching to that type never plays stale audio.
+    const bool delayDry = liveLinear() && nch <= 2 && n <= dryScratch.getNumSamples();
+    if (nch <= 2 && n <= dryScratch.getNumSamples())
+    {
+        const float* in[2] = { mainBuf.getReadPointer(0), nch > 1 ? mainBuf.getReadPointer(1) : mainBuf.getReadPointer(0) };
+        float* out[2] = { dryScratch.getWritePointer(0), dryScratch.getWritePointer(1) };
+        if (nch > 0) dryDelay.push(in, nch, n, out);
+    }
+
     if (bypassMix >= 1.f && target >= 1.f)
     {
+        if (delayDry) for (int ch = 0; ch < nch; ++ch) mainBuf.copyFrom(ch, 0, dryScratch, ch, 0, n);
         if (editorOpen.load(std::memory_order_relaxed) && nch > 0 && n > 0)   // keep the IN / OUT meters honest
         {
             float pk = 0.f;
@@ -527,7 +543,7 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         if (target < 1.f) processActive(buffer, midi);
         return;
     }
-    for (int ch = 0; ch < nch; ++ch) dryScratch.copyFrom(ch, 0, mainBuf, ch, 0, n);
+    if (! delayDry) for (int ch = 0; ch < nch; ++ch) dryScratch.copyFrom(ch, 0, mainBuf, ch, 0, n);
     processActive(buffer, midi);
     const float step = 1.f / juce::jmax(1.f, 0.010f * (float) getSampleRate());
     float m = bypassMix;
@@ -542,6 +558,57 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     }
     bypassMix = m;
 }
+
+void FreeLfoProcessor::DelayLine::push(const float* const* in, int channels, int n, float* const* out)
+{
+    const int length = (int) data[0].size();
+    int p = pos;
+    for (int i = 0; i < n; ++i)
+    {
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            auto& d = data[ch];
+            const float x = in[ch][i];
+            out[ch][i] = d[(size_t) p];
+            d[(size_t) p] = x;
+        }
+        if (++p == length) p = 0;
+    }
+    pos = p;
+}
+
+void FreeLfoProcessor::matchRateForModeSwitch(const juce::String& suffix, bool toHz)
+{
+    const bool band = suffix.isNotEmpty();
+    const juce::String divId = band ? "div" + suffix : "division", dotId = band ? "dot" + suffix : "dotted",
+                       tripId = band ? "trip" + suffix : "triplet", hzId = "hz" + suffix;
+    const double bpm = hostBpm.load(std::memory_order_relaxed);
+    auto value = [this](const juce::String& id) { return apvts.getRawParameterValue(id)->load(); };
+    auto set = [this](const juce::String& id, float plain) {
+        if (auto* p = apvts.getParameter(id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(plain));
+            p->endChangeGesture();
+        }
+    };
+    if (toHz)
+        set(hzId, (float) juce::jlimit(0.01, 40.0, syncRateHz(juce::roundToInt(value(divId)), value(dotId) > 0.5f, value(tripId) > 0.5f, bpm)));
+    else
+    {
+        const auto c = nearestSync(value(hzId), bpm);
+        set(divId, (float) c.division);
+        set(dotId, c.dotted ? 1.f : 0.f);
+        set(tripId, c.triplet ? 1.f : 0.f);
+    }
+}
+
+bool FreeLfoProcessor::liveLinear() const
+{
+    return pMb != nullptr && pEngine != nullptr && pMb->load() > 0.5f && juce::roundToInt(pEngine->load()) == engineLinearPhase;
+}
+
+int FreeLfoProcessor::wantedLatency() const { return liveLinear() ? linCrossover.latency() : 0; }
 
 // The input stage's gain: the IN knob, negative when the polarity is reversed
 float FreeLfoProcessor::inputGain() const
@@ -578,6 +645,14 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         for (int c = 0; c < scChannels; ++c) scData[c] = sc.getReadPointer(c);
     }
     sidechainActive.store(scChannels > 0, std::memory_order_relaxed);
+    // the sidechain delayed by the Linear phase latency, fed all the time so it is ready the moment that type starts
+    bool scDelayValid = false;
+    if (scChannels > 0 && numSamples <= scDelayed.getNumSamples())
+    {
+        float* o[2] = { scDelayed.getWritePointer(0), scDelayed.getWritePointer(1) };
+        scDelay.push(scData, scChannels, numSamples, o);
+        scDelayValid = true;
+    }
     // slices that are not being recorded right now go stale
     for (int sl = 0; sl < numSlots; ++sl)
         if (scChannels == 0 || ! editorOpen.load(std::memory_order_relaxed) || (sl > 0) != (pMb->load() > 0.5f))
@@ -624,12 +699,13 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     // the host's numbers get the same distrust as the settings
     if (! (std::isfinite(host.bpm) && host.bpm >= 1.0 && host.bpm <= 10000.0)) host.bpm = HostInfo{}.bpm;
     if (! (std::isfinite(host.ppq) && std::fabs(host.ppq) < 1e12)) { host.ppq = 0.0; host.havePpq = false; }
+    hostBpm.store(host.bpm, std::memory_order_relaxed);
     playJustStarted = host.playing && host.havePpq && !hostWasPlaying;
     hostWasPlaying = host.playing;
 
     Structure live;
     live.multiband = pMb->load() > 0.5f;
-    live.dynEq = pEngine->load() > 0.5f;
+    live.engine = juce::jlimit(0, 2, juce::roundToInt(pEngine->load()));
     live.three = pBands->load() > 0.5f;
     live.slopeLow = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeLow, 2.f));
     live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
@@ -666,15 +742,16 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         juce::AudioBuffer<float> view(mainBuf.getArrayOfWritePointers(), numChannels, pos, seg);
         HostInfo h = host;
         h.ppq = host.ppq + (double) pos * ppqPerSample;
-        for (int c = 0; c < scChannels; ++c) scAt[c] = scData[c] + pos;
+        // the Linear phase bands are late: the sidechain (the kick on the displays) is delayed to match
+        for (int c = 0; c < scChannels; ++c) scAt[c] = (applied.linear() && scDelayValid ? scDelayed.getReadPointer(c) : scData[c]) + pos;
 
         scopeHold = ! host.playing && scopeRun == (applied.multiband ? 1 : 0);
         recordMix = ! scopeHold && scChannels > 0 && editorOpen.load(std::memory_order_relaxed) && seg <= (int) mixBins[0].size();
         if (! recordMix)
             for (auto& v : mixLastBin) v = -1;
 
-        if (applied.multiband && applied.dynEq) processMultiband<true>(view, h, scAt, scChannels);
-        else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels);
+        if (applied.multiband && applied.engine == engineDynamicEq) processMultiband<true>(view, h, scAt, scChannels);
+        else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels, applied.linear());
         else processSingle(view, h, midi, pos, scAt, scChannels);
 
         if (g0 != 1.f || g1 != 1.f)
@@ -705,9 +782,11 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
             fadeOutLeft -= seg;
             if (fadeOutLeft == 0) // silent now: switch paths
             {
-                if (live.multiband && (!applied.multiband || applied.dynEq != live.dynEq || applied.slopeLow != live.slopeLow || applied.slopeHigh != live.slopeHigh))
+                if (live.multiband && (!applied.multiband || applied.engine != live.engine || applied.slopeLow != live.slopeLow || applied.slopeHigh != live.slopeHigh
+                                       || applied.three != live.three))
                 {
                     crossover.reset();   // a different filter structure can't inherit the old state; nobody can hear it
+                    linCrossover.reset();
                     dynEq.reset(); scDynEq.reset();
                     fcLowS = fcHighS = -1.0;
                 }
@@ -988,7 +1067,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
 // curve and its own LFO rate, then add the bands back together.
 // ---------------------------------------------------------------------------------------------
 template <bool useDynamicEq>
-void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& h, const float* const* scData, int scChannels)
+void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& h, const float* const* scData, int scChannels, bool linear)
 {
     const int n = buf.getNumSamples();
     if (n == 0) return;
@@ -1001,7 +1080,9 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const bool soloOn[3] = { pSoloBand[0]->load() > 0.5f, three && pSoloBand[1]->load() > 0.5f, pSoloBand[2]->load() > 0.5f };
     const bool anySolo = soloOn[0] || soloOn[1] || soloOn[2]; // soloed bands play, the others are muted
     const bool analyse = ! scopeHold && editorOpen.load(std::memory_order_relaxed);
-    const double bpm = h.bpm, ppq = h.ppq;
+    // Linear phase: what leaves the plugin now went in latency() samples ago, and the DAW lines it up with the song
+    // that much later. So the LFO reads the curve where that sound sits in the song: latency() samples earlier.
+    const double bpm = h.bpm, ppq = h.ppq - (linear ? (double) linCrossover.latency() * bpm / 60.0 / sr : 0.0);
 
     // Crossover: the structure is fixed (see processBlock); the split frequencies glide toward the knobs
     // (about 20 ms, in the log domain) so a jump of a knob never turns into a burst
@@ -1022,7 +1103,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         }
         else
         {
-            crossover.setFrequencies(fcLowS, fcHighS);
+            if (linear) linCrossover.setTarget(fcLowS, fcHighS, (Slope) applied.slopeLow, (Slope) applied.slopeHigh, three);
+            else crossover.setFrequencies(fcLowS, fcHighS);
             if (scOn) scCrossover.setFrequencies(fcLowS, fcHighS);
         }
     };
@@ -1126,6 +1208,14 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         }
 
         double avg[3] = { 0.0, 0.0, 0.0 };
+        [[maybe_unused]] double linBands[LinearPhaseCrossover::channels][3];
+        if constexpr (! useDynamicEq)
+            if (linear)
+            {   // the linear-phase split takes every channel at once (mono: the second channel is silent)
+                double xs[LinearPhaseCrossover::channels] = { 0.0, 0.0 };
+                for (int ch = 0; ch < numCh; ++ch) { xs[ch] = data[ch][s]; if (!(std::fabs(xs[ch]) < 1e9)) xs[ch] = 0.0; }
+                linCrossover.process(xs, linBands);
+            }
         [[maybe_unused]] DynamicEq::Mix eqMix {};
         if constexpr (useDynamicEq) eqMix = DynamicEq::mix(three, g[0], g[1], g[2]);
         for (int ch = 0; ch < numCh; ++ch)
@@ -1138,7 +1228,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 o = (float) dynEq.process(ch, x, three, eqMix, analyse ? bands : nullptr);
             else
             {
-                if (three) crossover.process3(ch, x, bands);
+                if (linear) std::copy(linBands[ch], linBands[ch] + 3, bands);
+                else if (three) crossover.process3(ch, x, bands);
                 else crossover.process2(ch, x, bands);
                 o = (float) (bands[0] * g[0] + bands[1] * g[1] + bands[2] * g[2]);
             }
@@ -1200,7 +1291,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 bandLastBin[b] = bin[b];
             }
     }
-    if (bad) { crossover.reset(); dynEq.reset(); }
+    if (bad) { crossover.reset(); dynEq.reset(); linCrossover.reset(); }
 
     for (int b = 0; b < 3; ++b)
     {

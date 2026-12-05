@@ -539,6 +539,147 @@ static void testDynamicEqMode()
     }
 }
 
+static void testLinearPhaseMode()
+{
+    section("3f2. Multiband, Linear phase type (latency, no phase shift)");
+    const int D = 2304;   // 2048 + 256 samples at 48 kHz
+    auto linear = [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 2.f); };
+    {   // latency is reported only for this type, and only in Multiband
+        Rig r; r.p.updateLatency();
+        const int fullBand = r.p.getLatencySamples();
+        r.param("mb", 1.f); r.p.updateLatency();
+        const int crossover = r.p.getLatencySamples();
+        r.param("mbEngine", 1.f); r.p.updateLatency();
+        const int dynEq = r.p.getLatencySamples();
+        r.param("mbEngine", 2.f); r.p.updateLatency();
+        const int lin = r.p.getLatencySamples();
+        r.param("mb", 0.f); r.p.updateLatency();
+        const int backToFull = r.p.getLatencySamples();
+        check(fullBand == 0 && crossover == 0 && dynEq == 0 && lin == D && backToFull == 0,
+              "latency only while Multiband uses Linear phase",
+              fmt("Full Band %d, Crossover %d, Dynamic EQ %d, Linear phase %d, Full Band again %d samples", fullBand, crossover, dynEq, lin, backToFull));
+        Rig hi(96000.0); hi.param("mb", 1.f); hi.param("mbEngine", 2.f); hi.p.updateLatency();
+        check(std::fabs(hi.p.getLatencySamples() / 96000.0 - D / 48000.0) < 0.002, "the latency is about the same time at 96 kHz",
+              fmt("%d samples = %.1f ms", hi.p.getLatencySamples(), 1000.0 * hi.p.getLatencySamples() / 96000.0));
+    }
+    {   // flat curves: the bands add back to the input, only later (every slope, 2 and 3 bands)
+        const auto in = noise(48000, 31);
+        float worst = 0.f;
+        for (int slope = 0; slope < 6; ++slope)
+            for (bool three : { true, false })
+            {
+                Rig r; linear(r); r.allCurves(flatCurve(1.f));
+                r.param("slopeLow", (float) slope); r.param("slopeHigh", (float) slope); r.param("mbBands", three ? 1.f : 0.f);
+                const auto out = r.render(in);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (size_t i = D; i < in[0].size(); ++i) worst = std::max(worst, std::abs(out[(size_t) ch][i] - in[(size_t) ch][i - D]));
+            }
+        check(worst < 1e-6f, "flat curves: output = input, delayed by the latency (all slopes, 2 and 3 bands)", fmt("largest difference %.1e", worst));
+    }
+    {   // the bands have the Crossover's shapes: with the low band shut, tones come out at the same levels in both types
+        float worst = 0.f;
+        std::string detail;
+        for (double hz : { 60.0, 150.0, 400.0, 1000.0, 6000.0 })
+        {
+            double level[2];
+            for (int type : { 0, 2 })
+            {
+                Rig r; r.param("mb", 1.f); r.param("mbEngine", (float) type); r.allCurves(flatCurve(1.f)); r.p.setEnvelope(flatCurve(0.f), 1);
+                const auto out = r.render(sine(48000, hz, 48000.0));
+                level[type == 2] = db(rms(out[0], 24000) / rms(sine(48000, hz, 48000.0)[0], 24000));
+            }
+            // deep in the stop band (below -30 dB) the two may differ a little more: nobody hears 1 dB at -40 dB
+            worst = std::max(worst, (float) std::fabs(level[1] - level[0]) * (level[0] < -30.0 ? 0.25f : 1.f));
+            detail += fmt("%.0f Hz %+.1f / %+.1f dB  ", hz, level[0], level[1]);
+        }
+        check(worst < 0.5f, "low band shut: the same levels as the Crossover type", detail);
+    }
+    {   // on the beat: the duck lands where the Crossover type puts it, just as late as the reported latency (which the DAW removes)
+        auto run = [&](int type) {
+            Rig r; r.param("mb", 1.f); r.param("mbEngine", (float) type); r.param("smooth", 0.f); r.param("linkSmooth", 1.f);
+            r.allCurves(triangleCurve()); r.host.ppq = 3.0;
+            return r.render(dc(48000 * 2, 1.f), 512);
+        };
+        const auto plain = run(0), lin = run(2);
+        float worst = 0.f;
+        for (size_t i = 24000; i < plain[0].size(); ++i) worst = std::max(worst, std::abs(lin[0][i] - plain[0][i - D]));
+        check(worst < 2e-3f, "the duck is exactly the latency later than with Crossover", fmt("largest difference %.5f", worst));
+    }
+    {   // bypass: the dry sound is delayed too, so switching bypass never moves the sound in time
+        const auto in = noise(48000, 33);
+        Rig r; linear(r); r.render(in);
+        r.param("bypass", 1.f);
+        const auto byp = r.render(in);
+        float diff = 0.f;
+        for (size_t i = (size_t) D + 1000; i < in[0].size(); ++i) diff = std::max(diff, std::abs(byp[0][i] - in[0][i - D]));   // the first D samples are the end of the previous render
+        check(diff == 0.f, "bypassed: the input, delayed by the latency, bit for bit", fmt("max diff %.1e", diff));
+        Rig d; linear(d); d.allCurves(flatCurve(1.f));
+        Stereo steady { Sig(48000, 0.5f), Sig(48000, 0.5f) };
+        d.render(steady);
+        d.param("bypass", 1.f);
+        const auto o = d.render(Stereo { Sig(4800, 0.5f), Sig(4800, 0.5f) });
+        float step = 0.f;
+        for (size_t i = 1; i < 1500; ++i) step = std::max(step, std::abs(o[0][i] - o[0][i - 1]));
+        check(step < 1e-4f, "switching bypass with flat curves changes nothing", fmt("largest step %.6f (signal 0.5)", step));
+    }
+    {   // moving a split while playing: the filters are swapped with a short crossfade, so no clicks
+        Rig base; linear(base); base.allCurves(flatCurve(1.f)); base.p.setEnvelope(flatCurve(0.f), 1);
+        Rig moving; linear(moving); moving.allCurves(flatCurve(1.f)); moving.p.setEnvelope(flatCurve(0.f), 1);
+        const auto in = sine(48000 * 2, 1000.0, 48000.0);
+        const auto still = base.render(in);
+        const auto swept = moving.render(in, 256, [&](int block) { if (block > 100) moving.param("xLow", 100.f + (float) ((block - 100) % 200) * 3.f); });
+        const double ratio = (double) maxSecondDiff(swept[0], 30000, 90000) / std::max(1e-6, (double) maxSecondDiff(still[0], 30000, 90000));
+        check(ratio < 1.5, "sweeping the low split: no clicks", fmt("spike ratio %.2f (1.0 = as smooth as with the split still)", ratio));
+    }
+}
+
+static void testModeSwitchMatch()
+{
+    section("9b. Switching Sync <-> Hz keeps the speed (at the DAW's tempo)");
+    {   // Sync -> Hz -> Sync gives back every note value whose speed fits the Hz range, at the DAW's 130 bpm
+        Rig r; r.render(dc(512, 0.f));   // one block, so the plugin has heard the tempo
+        int good = 0, tried = 0;
+        std::string bad;
+        for (int kind = 0; kind < 3; ++kind)
+            for (int d = 0; d < FreeLfoProcessor::numDivisions; ++d)
+            {
+                const double hz = FreeLfoProcessor::syncRateHz(d, kind == 1, kind == 2, kTestBpm);
+                if (hz < 0.01 || hz > 40.0) continue;
+                ++tried;
+                r.param("division", (float) d); r.param("dotted", kind == 1 ? 1.f : 0.f); r.param("triplet", kind == 2 ? 1.f : 0.f);
+                r.p.matchRateForModeSwitch({}, true);
+                const float gotHz = r.p.apvts.getRawParameterValue("hz")->load();
+                r.param("division", 0.f); r.param("dotted", 0.f); r.param("triplet", 0.f);
+                r.p.matchRateForModeSwitch({}, false);
+                const bool same = (int) r.p.apvts.getRawParameterValue("division")->load() == d
+                                  && (r.p.apvts.getRawParameterValue("dotted")->load() > 0.5f) == (kind == 1)
+                                  && (r.p.apvts.getRawParameterValue("triplet")->load() > 0.5f) == (kind == 2)
+                                  && std::fabs(gotHz - hz) < 0.0006;   // the Hz parameter moves in steps of 0.001 Hz
+                if (same) ++good; else bad += fmt(" %s%s", FreeLfoProcessor::divisionNames[(size_t) d], kind == 1 ? " D" : kind == 2 ? " T" : "");
+            }
+        check(good == tried, "Sync -> Hz -> Sync returns the same note value, every one in range", fmt("%d of %d%s", good, tried, bad.c_str()));
+    }
+    {   // a speed between note values picks the nearest; the tempo is the DAW's
+        Rig r; r.render(dc(512, 0.f));
+        r.param("hz", 3.f); r.p.matchRateForModeSwitch({}, false);
+        const int d = (int) r.p.apvts.getRawParameterValue("division")->load();
+        const bool dotted = r.p.apvts.getRawParameterValue("dotted")->load() > 0.5f;
+        check(d == 6 && dotted, "3 Hz at 130 bpm becomes 1/8 dotted (2.89 Hz, the nearest)", fmt("got %s%s", FreeLfoProcessor::divisionNames[(size_t) d], dotted ? " D" : ""));
+        Rig slow; slow.host.bpm = 65.0; slow.render(dc(512, 0.f));
+        slow.param("division", 5.f); slow.p.matchRateForModeSwitch({}, true);
+        check(std::fabs(slow.p.apvts.getRawParameterValue("hz")->load() - 65.0 / 60.0) < 0.002, "1/4 at 65 bpm becomes 1.08 Hz",
+              fmt("%.3f Hz", slow.p.apvts.getRawParameterValue("hz")->load()));
+    }
+    {   // the Multiband bands have their own rates; one band's switch leaves the others alone
+        Rig r; r.render(dc(512, 0.f));
+        r.param("divL", 4.f); r.param("hzM", 7.f);
+        r.p.matchRateForModeSwitch("L", true);
+        check(std::fabs(r.p.apvts.getRawParameterValue("hzL")->load() - kTestBpm / 60.0 / 2.0) < 0.002
+              && std::fabs(r.p.apvts.getRawParameterValue("hzM")->load() - 7.f) < 1e-6f,
+              "a band's switch converts that band only", fmt("low %.3f Hz, mid still %.3f Hz", r.p.apvts.getRawParameterValue("hzL")->load(), r.p.apvts.getRawParameterValue("hzM")->load()));
+    }
+}
+
 static void testTrims()
 {
     section("3g. IN / OUT gain knobs");
@@ -1557,19 +1698,19 @@ static void testBadValues()
 static void testRealTimeSafety()
 {
     section("12. Real-time safety: no memory allocation on the audio thread");
-    for (int type : { 0, 1, 2 })
+    for (int type : { 0, 1, 2, 3 })
         for (bool editorOpen : { false, true })
         for (bool bypassed : { false, true })
         {
             const bool multiband = type > 0;
-            Rig r; r.param("mb", multiband ? 1.f : 0.f); r.param("mbEngine", type == 2 ? 1.f : 0.f); r.param("bypass", bypassed ? 1.f : 0.f); r.p.editorOpen.store(editorOpen);
+            Rig r; r.param("mb", multiband ? 1.f : 0.f); r.param("mbEngine", type == 2 ? 1.f : type == 3 ? 2.f : 0.f); r.param("bypass", bypassed ? 1.f : 0.f); r.p.editorOpen.store(editorOpen);
             juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer midi;
             midi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8) 100), 10);
             for (int i = 0; i < 200; ++i) { for (int k = 0; k < 512; ++k) { buf.setSample(0, k, 0.1f); buf.setSample(1, k, 0.1f); } r.p.processBlock(buf, midi); }
             t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
             for (int i = 0; i < 2000; ++i) r.p.processBlock(buf, midi);
             g_countAllocs = false; t_isAudioThread = false;
-            check(g_allocs.load() == 0, fmt("%s, editor %s%s", type == 2 ? "multiband Dynamic EQ" : multiband ? "multiband" : "single band", editorOpen ? "open" : "closed", bypassed ? ", bypassed" : ""),
+            check(g_allocs.load() == 0, fmt("%s, editor %s%s", type == 3 ? "multiband Linear phase" : type == 2 ? "multiband Dynamic EQ" : multiband ? "multiband" : "single band", editorOpen ? "open" : "closed", bypassed ? ", bypassed" : ""),
                   fmt("%ld allocations in 2000 blocks (%ld by other threads, not counted)", g_allocs.load(), g_otherThreadAllocs.load()));
         }
 
@@ -1671,6 +1812,8 @@ static void testCpu()
         { "multiband 96 dB/oct, editor closed", [](Rig& r) { r.param("mb", 1.f); r.param("slopeLow", 5.f); r.param("slopeHigh", 5.f); }, false },
         { "multiband Dynamic EQ, editor closed", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 1.f); }, false },
         { "multiband Dynamic EQ, editor open", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 1.f); }, true },
+        { "multiband Linear phase, editor closed", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 2.f); }, false },
+        { "multiband Linear phase, editor open", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 2.f); }, true },
         { "multiband 96 dB/oct, editor open", [](Rig& r) { r.param("mb", 1.f); r.param("slopeLow", 5.f); r.param("slopeHigh", 5.f); }, true },
     };
     const double limit = kLenientTiming ? 20.0 : 5.0;
@@ -2084,6 +2227,7 @@ int main()
     testBypass();
     testClipper();
     testDynamicEqMode();
+    testLinearPhaseMode();
     testTrims();
     testPolarity();
     testBandVolumes();
@@ -2094,6 +2238,7 @@ int main()
     testRobustness();
     testFuzz();
     testTiming();
+    testModeSwitchMatch();
     testSidechainBus();
     testState();
     testDamagedProjects();

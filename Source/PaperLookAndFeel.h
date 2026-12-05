@@ -222,7 +222,7 @@ public:
         const auto gold = kicktool::gold();
         const float lit = down ? 1.f : glow;
         // Simple and Detailed are two keys of one pair; Maximize does something else (Full Band only), so it is an
-        // outlined key of its own. A press lights the key's lamp strip in the kick's gold, which then fades.
+        // outlined key of its own. A press fills the whole key with the kick's gold, which then fades back.
         if (kind == Kind::maximize)
         {
             if (over || down) { g.setColour(down ? theme::track : theme::raised); g.fillRect(b); }
@@ -230,11 +230,7 @@ public:
             g.drawRect(b, 1.f);
         }
         else panelparts::drawKey(g, b, over, down);
-        if (lit > 0.f)
-        {
-            g.setColour(gold.withAlpha(lit));
-            g.fillRect(b.reduced(4.f, 0.f).withHeight(2.f).translated(0.f, 2.f));
-        }
+        if (lit > 0.f) { g.setColour(gold.withAlpha(lit)); g.fillRect(b); }
 
         const auto font = fonts::cond(13.f);
         constexpr float iconWidth = 13.f, space = 6.f;
@@ -267,7 +263,10 @@ public:
             curve.startNewSubPath(points[0]);
             curve.cubicTo(at(7.f, 9.f), at(6.f, 0.f), points[1]);
         }
-        g.setColour(theme::text.interpolatedWith(gold, lit * 0.7f).withAlpha(isEnabled() ? 1.f : 0.5f));
+        // on the gold, the icon and name are dark; they switch back over a short stretch of the fade, so they are never
+        // a grey that matches the half-faded gold
+        const float dark = juce::jlimit(0.f, 1.f, (lit - 0.35f) / 0.15f);
+        g.setColour(theme::text.interpolatedWith(juce::Colour(0xff1a1816), dark).withAlpha(isEnabled() ? 1.f : 0.5f));
         g.strokePath(curve, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         for (const auto& p : points) g.fillEllipse(juce::Rectangle<float>(3.f, 3.f).withCentre(p));
 
@@ -314,6 +313,9 @@ public:
         hideText();
     }
 
+    // a click that changes the mode (not automation or loading): the editor matches the new mode's rate to the old one
+    std::function<void(bool toHz)> onUserSwitch;
+
     void mouseDown(const juce::MouseEvent& e) override { choose(e); }   // never opens a menu
     void mouseDrag(const juce::MouseEvent& e) override { choose(e); }
     void mouseUp(const juce::MouseEvent&) override {}
@@ -358,7 +360,9 @@ private:
     void choose(const juce::MouseEvent& e)
     {
         if (!isEnabled() || e.mods.isPopupMenu()) return;
-        setSelectedItemIndex(e.position.y < (float) getHeight() * 0.5f ? 0 : 1, juce::sendNotificationSync);
+        const int to = e.position.y < (float) getHeight() * 0.5f ? 0 : 1;
+        if (to != getSelectedItemIndex() && onUserSwitch) onUserSwitch(to == 1);   // before the switch, so the knob lands on the match
+        setSelectedItemIndex(to, juce::sendNotificationSync);
         repaint();
     }
     void hideText() { for (auto* child : getChildren()) child->setVisible(false); } // the ComboBox's own text label

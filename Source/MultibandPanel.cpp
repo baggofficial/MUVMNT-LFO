@@ -35,7 +35,7 @@ double BandStrip::splitHz(int split) const
     return threeBands() ? juce::jmin(1000.0, lo) : lo;   // matches the audio: with 3 bands the low split tops out at 1 kHz
 }
 
-bool BandStrip::dynamicEq() const { return proc.apvts.getRawParameterValue("mbEngine")->load() > 0.5f; }
+bool BandStrip::dynamicEq() const { return juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == FreeLfoProcessor::engineDynamicEq; }
 
 bool BandStrip::threeBands() const { return proc.apvts.getRawParameterValue("mbBands")->load() > 0.5f; }
 
@@ -712,11 +712,20 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
     strip.onSelect = [this](int b) { selectBand(b); };
 
     addAndMakeVisible(modeBox);
+    modeBox.onUserSwitch = [this](bool toHz) {   // the band the Rate knob is showing (the shared one while linked)
+        const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+        const bool three = v("mbBands") > 0.5f;
+        proc.matchRateForModeSwitch(FreeLfoProcessor::bandSuffix(v("mbLink") > 0.5f ? (three ? 1 : 0) : selected), toHz);
+    };
     bandsBox.addItemList({ "2 bands", "3 bands" }, 1);
-    engineBox.addItemList({ "Crossover", "Dynamic EQ" }, 1);
-    engineBox.setTooltip("Crossover: splits the audio into bands. Steep, selectable slopes.\n"
+    engineBox.addItem("Crossover", 1 + FreeLfoProcessor::engineCrossover);
+    engineBox.addItem("Linear phase", 1 + FreeLfoProcessor::engineLinearPhase);
+    engineBox.addItem("Dynamic EQ", 1 + FreeLfoProcessor::engineDynamicEq);
+    engineBox.setTooltip("Crossover: splits the audio into bands. Steep, selectable slopes. No latency.\n"
+                         "Linear phase: the Crossover's slopes with no phase shift, so kicks and transients keep their shape where the bands meet.\n"
+                         "Adds about 48 ms of latency, which your DAW makes up for (monitoring through the plugin while recording will feel late).\n"
                          "Dynamic EQ: keeps the audio unchanged when the curves are fully open (band volumes and gain knobs at 0 dB, clipper off),\n"
-                         "but separates the bands more gently.");
+                         "but separates the bands more gently. No latency.");
     for (auto* b : { &dotBtn, &tripBtn }) { b->setClickingTogglesState(true); b->onStateChange = [this] { rate.updateText(); }; addAndMakeVisible(*b); }
     dotBtn.onClick = [this] { if (dotBtn.getToggleState()) tripBtn.setToggleState(false, juce::sendNotificationSync); rate.updateText(); };
     tripBtn.onClick = [this] { if (tripBtn.getToggleState()) dotBtn.setToggleState(false, juce::sendNotificationSync); rate.updateText(); };
@@ -750,7 +759,10 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
         l.b->onClick = [this, b = l.b, base = l.base, id = l.id] { if (b->getToggleState()) copyToLinkSource(base, id); };
     }
     bandsA = std::make_unique<CA>(proc.apvts, "mbBands", bandsBox);
-    engineA = std::make_unique<CA>(proc.apvts, "mbEngine", engineBox);
+    engineA = std::make_unique<juce::ParameterAttachment>(*proc.apvts.getParameter("mbEngine"),
+        [this](float index) { engineBox.setSelectedId(1 + juce::roundToInt(index), juce::dontSendNotification); });
+    engineBox.onChange = [this] { if (const int id = engineBox.getSelectedId(); id > 0) engineA->setValueAsCompleteGesture((float) (id - 1)); };
+    engineA->sendInitialUpdate();
     linkBtn.setTooltip("Use the same Rate for all bands");
     addAndMakeVisible(linkBtn);
     linkA = std::make_unique<BA>(proc.apvts, "mbLink", linkBtn);

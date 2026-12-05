@@ -157,7 +157,10 @@ private:
     using CA = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
     using BA = juce::AudioProcessorValueTreeState::ButtonAttachment;
-    std::unique_ptr<CA> modeA, bandsA, engineA;
+    std::unique_ptr<CA> modeA, bandsA;
+    // the type menu lists Crossover, Linear phase, Dynamic EQ, while the parameter keeps its saved order (Crossover,
+    // Dynamic EQ, Linear phase) so old projects open unchanged: item id = parameter index + 1
+    std::unique_ptr<juce::ParameterAttachment> engineA;
     std::unique_ptr<SA> rateA, depthA, smoothA, offsetA, waveA;
     std::unique_ptr<BA> linkA, dotA, tripA, linkDepthA, linkSmoothA, linkOffsetA;
 

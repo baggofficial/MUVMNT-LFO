@@ -41,12 +41,12 @@ Version 0.1.6 beta. Click your system to download the plugin, then follow [Insta
 
 - **Curve editor** with After Effects-style bezier handles, or a Simple mode with one draggable diamond per segment. Up to 64 points, grid snapping and undo / redo.
 - **Presets:** 19 factory shapes, 8 all-band Multiband presets, your own saved presets, and copy / paste between plugin instances.
-- **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger. Plus Depth, Smooth and Offset.
-- **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave) or **Dynamic EQ** (zero latency), with a live spectrum behind the splits.
+- **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger. Switching between the two keeps the speed, at your DAW's tempo. Plus Depth, Smooth and Offset.
+- **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave), **Dynamic EQ** (zero latency, closest to the original) or **Linear phase** (the Crossover's slopes with no phase shift, at the cost of latency), with a live spectrum behind the splits.
 - **Auto Curve:** turns your sidechain kick into an editable curve, with **Simple**, **Detailed** and, in Full Band, **Maximize**.
 - **Visual feedback:** input and output waveforms on the curve, the sidechain kick with hatching where it overlaps your sound, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
 - **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a choice of how the kick is drawn (including the whole kick in Multiband, or not at all), and a button that hides the curve so you can see the audio.
-- **Latency:** none is added or reported. Crossover mode shifts phase near its splits, but delays nothing (see [the trade-offs](#which-mode-should-i-use)).
+- **Latency:** none, except in Multiband's optional **Linear phase** type (about 48 ms, reported to your DAW so it lines everything up). Crossover shifts phase near its splits but delays nothing (see [the trade-offs](#which-mode-should-i-use)).
 - **Extras:** input / output gain, polarity reverse, a Multiband output clipper, click-free bypass, light and dark themes, and a resizable window.
 
 ## Free alternative to LFO Tool, Kickstart and ShaperBox
@@ -58,7 +58,7 @@ Looking for a **free LFO Tool alternative**, a **free Kickstart (or Kickstart 2)
 - **Auto Curve** reads your sidechained kick and draws the ducking curve for you, so you don't have to guess where the room is.
 - **Multiband mode** ducks only the lows (or any band) and leaves the highs alone, which is how many people sidechain a bass without losing the top end.
 - **Checks for your mix:** see the kick and your sound added together, with a warning where they cancel.
-- **Zero latency, and bit-exact when it does nothing.**
+- **Zero latency** (unless you choose Multiband's Linear phase type), **and bit-exact when it does nothing.**
 
 It is **not a copy** of those plugins and it does only one thing: change volume over time. It has no filter, distortion or other effects, and fewer features than the paid tools. It's best for sidechain-style ducking, pumping and gating in bass house, hard techno, hardstyle, trap, dubstep, DnB and similar music.
 
@@ -228,6 +228,7 @@ Use **Full Band** unless you need different ducking for the lows, mids and highs
 | Classic sidechain pumping on one sound | Full Band |
 | Hard, clean ducking of only the lows | Multiband, Crossover |
 | Gentle movement on a full mix, keeping drums close to the original | Multiband, Dynamic EQ |
+| Hard band ducking with kicks and transients keeping their shape at the splits, when latency is fine (mixing, not recording) | Multiband, Linear phase |
 | Blending with a dry copy outside the plugin | Full Band |
 
 <details>
@@ -262,9 +263,20 @@ It's only a volume knob that follows your curve: no filters, latency or phase sh
 - **It ducks less deeply.** With a 200 Hz split and the low band fully ducked, 60 Hz drops about 21 dB (42 dB in Crossover at 24 dB) and 100 Hz about 12 dB (25 dB). For nearly no low end, use Crossover or raise the split, which affects more of the sound above it.
 - **Keep three-band splits far apart**, or the mid band gets weaker and less focused.
 
+### Multiband: Linear phase
+
+**Good for:** the Crossover's clean separation without its phase shift, so kicks, drums and bass keep their shape where the bands meet. Best while mixing.
+
+- **Adds latency:** about 48 ms at any sample rate. The plugin tells your DAW, which delays your other tracks to match, so everything stays in time. The LFO, the sidechain and bypass are all delayed by the same amount, so the ducking still lands on the beat.
+- **Only this type has latency.** Full Band, Crossover and Dynamic EQ report none, so switching to or from Linear phase changes the latency. Some DAWs only pick that up when playback stops, and there can be a short gap at the switch.
+- **Monitoring through the plugin feels late** while you record or play live. Switch to Crossover for that.
+- **Flat curves give back the input exactly**, only later (band volumes and gain knobs at 0 dB, Clipper and Ø IN off).
+- **The same slopes** as Crossover (6 to 96 dB/octave), and about the same CPU as Crossover at 96 dB.
+- **Steep slopes can ring a little just before a sharp hit** near a split (pre-ringing), as linear-phase filters do. Gentler slopes ring less, so if you hear a soft swell just before the kick, try a gentler slope or move the split.
+
 ### Band volumes
 
-They work in both types, after the ducking. In Dynamic EQ they reach further into neighbouring bands, and unequal volumes shift phase even with flat curves. Boosting raises your peaks, so watch the OUT meter.
+They work in every type, after the ducking. In Dynamic EQ they reach further into neighbouring bands, and unequal volumes shift phase even with flat curves. Boosting raises your peaks, so watch the OUT meter.
 
 Trust your ears: match the volume and compare with bypass while the whole track plays.
 
@@ -288,6 +300,8 @@ Audio processing is light: on an Apple Silicon Mac at 48 kHz, Full Band uses abo
 | Multiband 96 dB/oct, editor open | 0.54% | 0.59% | 1.15% | 2.27% |
 | Multiband Dynamic EQ, editor closed | 0.09% | 0.09% | 0.19% | 0.38% |
 | Multiband Dynamic EQ, editor open | 0.16% | 0.17% | 0.33% | 0.63% |
+| Multiband Linear phase, editor closed | 0.47% | 0.55% | 1.12% | 2.29% |
+| Multiband Linear phase, editor open | 0.55% | 0.63% | 1.26% | 2.54% |
 | Bypassed | ~0% | ~0% | ~0% | ~0% |
 
 The table leaves out the extra recording that runs while the window is open **with a sidechain connected** (the kick views and Maximize). In a separate test of Full Band in that state (48 kHz, 512-sample blocks, Apple M1 Pro), all audio processing used about 0.16% of one core.
@@ -345,7 +359,7 @@ Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issu
 - **0% is silence**, not a faint residue.
 - **No clicks.** Jumps in the LFO value (new rate, mode, offset or depth, a transport jump or MIDI restart) glide over a few milliseconds, even with Smooth at 0. Solo and band changes fade, split moves glide, and structural switches dip for about 8 ms.
 - **Block size doesn't change the result:** 8192-sample and 1-sample blocks give the same audio.
-- **Multiband is transparent.** With flat curves and band volumes at 0 dB, Crossover keeps the input's level within 0.001 dB (only phase shifts, and not at 6 dB). Dynamic EQ matches the input bit for bit (Clipper and Ø IN off).
+- **Multiband is transparent.** With flat curves and band volumes at 0 dB, Crossover keeps the input's level within 0.001 dB (only phase shifts, and not at 6 dB). Dynamic EQ matches the input bit for bit (Clipper and Ø IN off). Linear phase matches the input exactly, delayed by its latency.
 - **Damaged projects are refused.** Saved text is checked before it is read, and anything incomplete or unexpected changes nothing. This also protects JUCE 8.0.6's XML reader from text that can make it read past its end.
 - **The filters stay stable.** The crossover is stable at every supported slope, split and sample rate (22 to 192 kHz). Invalid values (NaN and infinity) in the input audio are removed before they reach the filters, and if a filter does become unstable, it is detected and reset.
 - **Real-time safe:** no memory allocation on the audio thread, lock-free curve handover, and flush-to-zero against denormals.
@@ -358,6 +372,7 @@ Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issu
 - **Curve:** cubic bezier segments (plus an optional exponential bend for Simple mode), baked into a 2048-entry table on each edit. The audio thread picks it up with a try-lock and never waits.
 - **Timing:** in Sync, the phase comes from the host's song position, so it is sample-accurate and survives jumps. In Hz mode, or with the transport stopped, it runs freely.
 - **Crossover:** Linkwitz-Riley filters from cascaded double-precision Butterworth biquads (first-order at 6 dB). With three bands, the low band passes through an allpass copy of the upper split to keep the sum flat.
+- **Linear phase:** one symmetric FIR low-pass per split with the Linkwitz-Riley magnitude (1 / (1 + (f/fc)^n)) and no phase shift, about 4,100 taps (Kaiser window) at 48 kHz. Low = LP1, mid = LP2 − LP1, high = input − LP2, so the bands sum to the input exactly. Runs as uniformly partitioned FFT convolution in 256-sample blocks (both channels in one complex FFT); moving a split designs new filters and crossfades to them over one block.
 - **Dynamic EQ:** one 2nd-order state-variable filter per split. Band gains only change how filter outputs mix with the input, so they can move every sample without destabilising anything. In tests, no gain combination boosts a tone by more than 0.01 dB.
 - **Smoothing:** a one-pole smoother that lands exactly on its target, which keeps the null intact.
 - **Drawing:** static layers are cached, and everything that moves shares one display-synced clock at 60 or 30 fps (the spectrum is always 30). The graph stops redrawing when no audio arrives and nothing changes.
@@ -411,6 +426,7 @@ Source/
   Envelope.h            the curve model (no JUCE; unit-testable)
   Crossover.h           the Linkwitz-Riley band splitter (no JUCE; unit-testable)
   DynamicEq.h           the zero-latency Dynamic EQ multiband type (no JUCE)
+  LinearPhaseCrossover.h the Linear phase multiband type: FIR filters on FFTs (no JUCE)
   ControlStrip.h        the layout of the knobs, the Rate group and Auto Curve under the graph, shared by both tabs
   Theme.h               the design system: every colour, size and type size (hue only ever means band, kick or level)
   BrandMark.h           the MUVMNT LFO name in the top left (placeholder until the final wordmark)

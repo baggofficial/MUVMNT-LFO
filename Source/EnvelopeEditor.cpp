@@ -188,6 +188,19 @@ void EnvelopeEditor::fillWavePath(juce::Graphics& g, const std::array<std::atomi
     g.fillPath(w);
 }
 
+// A soft round shadow under a handle or point of the given diameter, a touch below it: where two overlap, the top
+// one's shadow falls on the one beneath, so both stay visible
+static void dropShadow(juce::Graphics& g, juce::Point<float> centre, float diameter)
+{
+    const juce::Point<float> c(centre.x, centre.y + 0.75f);
+    const float r = diameter * 0.5f + 3.5f;
+    juce::ColourGradient shade(juce::Colours::black.withAlpha(theme::dark ? 0.55f : 0.25f), c.x, c.y,
+                               juce::Colours::transparentBlack, c.x + r, c.y, true);
+    shade.addColour(0.6, juce::Colours::black.withAlpha(theme::dark ? 0.42f : 0.19f));
+    g.setGradientFill(shade);
+    g.fillEllipse(c.x - r, c.y - r, 2.f * r, 2.f * r);
+}
+
 // The output waveform coloured by pitch like MiniMeters (red sub bass, pink low mids ... yellow highs). The hue per position comes from the audio thread's rough pitch tracker. Returns false until something was measured.
 bool EnvelopeEditor::rainbowFill(float alpha, juce::FillType& out) const
 {
@@ -685,11 +698,9 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
                 const bool active = dragKind == kind && pt == selected;
                 g.setColour(tangent.withAlpha(0.85f));
                 g.drawLine(origin.x, origin.y, h.x, h.y, 1.f);
-                const auto dot = juce::Rectangle<float>(9.f, 9.f).withCentre(h);   // round, as in After Effects
-                g.setColour(theme::bg);
-                g.fillEllipse(dot.expanded(1.5f));
+                dropShadow(g, h, 7.f);
                 g.setColour(active ? tangent.brighter(0.4f) : tangent);
-                g.fillEllipse(dot);
+                g.fillEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(h));   // small and round, as in After Effects
             }
         }
     }
@@ -698,13 +709,13 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
     for (int i = 0; i < (int) env.points.size() && !controlsHidden; ++i)
     {
         auto p = toScreen(env.points[(size_t) i].x, env.points[(size_t) i].y);
-        // a small square; a dark border around it keeps two points that nearly cover each other apart
-        const auto box = juce::Rectangle<float>(10.f, 10.f).withCentre(p);
-        g.setColour(theme::bg);
-        g.fillRect(box.expanded(1.5f));
+        // a small ring (the selected point filled), with a soft shadow, so where two points nearly cover each other the
+        // top one's shadow falls on the one beneath and both show
+        const auto dot = juce::Rectangle<float>(9.f, 9.f).withCentre(p);
+        dropShadow(g, p, 9.f);
         g.setColour(i == selected ? theme::handle : mainColour());
-        g.fillRect(box);
-        if (i != selected) { g.setColour(theme::bg); g.fillRect(box.reduced(2.f)); }
+        g.fillEllipse(dot);
+        if (i != selected) { g.setColour(theme::bg); g.fillEllipse(dot.reduced(2.f)); }
     }
 
     // Simple mode: one diamond per segment, sitting on the curve

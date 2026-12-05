@@ -6,6 +6,7 @@
 #include "Envelope.h"
 #include "Crossover.h"
 #include "DynamicEq.h"
+#include "LinearPhaseCrossover.h"
 #include "KickToCurve.h"
 #include "Headroom.h"
 
@@ -16,6 +17,12 @@ public:
     ~FreeLfoProcessor() override { stopTimer(); }
     // Linked controls rename their parameter to "All Bands ...": this tells the DAW if that has changed (message thread)
     void refreshParameterNames();
+    // The Multiband types (the "mbEngine" parameter's choices)
+    enum Engine { engineCrossover = 0, engineDynamicEq = 1, engineLinearPhase = 2 };
+    // Latency is reported only while Multiband runs the Linear phase type; every other setting has none. Called from
+    // the processor's timer (message thread), so a change of type reaches the DAW within about 100 ms.
+    int wantedLatency() const;
+    void updateLatency() { if (const int l = wantedLatency(); l != getLatencySamples()) setLatencySamples(l); }
 
     static constexpr float minBandDb = -12.f, maxBandDb = 6.f; // the range of a Multiband band's volume
     // what shows as 0.0 dB is a gain of exactly 1, whatever rounding the host's 0..1 value went through
@@ -176,10 +183,34 @@ public:
     static int parseDivisionText(const juce::String& text);
     static const std::array<double, numDivisions> divisionBeats; // quarter-note beats per LFO cycle
     static double rateModifier(bool dotted, bool triplet) { return dotted ? 1.5 : triplet ? 2.0 / 3.0 : 1.0; }
+    // Sync <-> Hz: the same speed in the other mode, at a tempo. Hz -> Sync picks the nearest note value (dotted and
+    // triplet included; a plain one wins a tie).
+    static double syncRateHz(int division, bool dotted, bool triplet, double bpm)
+    {
+        return bpm / 60.0 / (divisionBeats[(size_t) juce::jlimit(0, numDivisions - 1, division)] * rateModifier(dotted, triplet));
+    }
+    struct SyncChoice { int division = 5; bool dotted = false, triplet = false; };
+    static SyncChoice nearestSync(double hz, double bpm)
+    {
+        SyncChoice best;
+        double bestDistance = 1e9;
+        for (int kind = 0; kind < 3; ++kind)   // plain first, so it wins a tie
+            for (int d = 0; d < numDivisions; ++d)
+            {
+                const double distance = std::abs(std::log(syncRateHz(d, kind == 1, kind == 2, bpm) / juce::jmax(1e-6, hz)));
+                if (distance < bestDistance - 1e-9) { bestDistance = distance; best = { d, kind == 1, kind == 2 }; }
+            }
+        return best;
+    }
+    // The tempo the DAW last reported (120 until it reports one): what a Sync <-> Hz switch converts with
+    std::atomic<double> hostBpm { 120.0 };
+    // Message thread, called when the user flips Sync / Hz (not for automation or loading): sets the rate of the mode
+    // being switched to so it runs at the speed the other one ran at. suffix: "" for Full Band, or a band's suffix.
+    void matchRateForModeSwitch(const juce::String& suffix, bool toHz);
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    void timerCallback() override { refreshParameterNames(); }
+    void timerCallback() override { refreshParameterNames(); updateLatency(); }
     int namedState = 0; // the link settings the DAW was last told about; 0 = nothing linked
     void syncTable(int slot);
     // audio thread: which graph was recorded during the last playback (0 = single, 1 = multiband); -1 = none, because
@@ -262,15 +293,16 @@ private:
     void processSingle(juce::AudioBuffer<float>& main, const HostInfo& host, const juce::MidiBuffer& midi, int midiOffset,
                        const float* const* scData, int scChannels);
     template <bool useDynamicEq> // two compiled copies, so the crossover path carries nothing of the other one
-    void processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& host, const float* const* scData, int scChannels);
+    void processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& host, const float* const* scData, int scChannels, bool linear = false);
 
     // Structure = things that rebuild the signal path. Changing them while playing would click, so the output dips
     // to silence for a few ms around the switch (old path fades out, new path fades in).
     struct Structure
     {
-        bool dynEq = false; bool multiband = false, three = true;
+        int engine = engineCrossover; bool multiband = false, three = true;
         int slopeLow = 2, slopeHigh = 2;
-        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && dynEq == o.dynEq; }
+        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && engine == o.engine; }
+        bool linear() const { return multiband && engine == engineLinearPhase; }
     };
     static constexpr double fadeMs = 4.0; // length of each half of the dip around a structural switch
     Structure applied;
@@ -340,6 +372,20 @@ private:
     Crossover crossover;
     DynamicEq dynEq, scDynEq;   // the zero-latency alternative to the crossover (and its copy for the sidechain display)
     Crossover scCrossover;   // the same split for the sidechain signal (display only, runs while the editor is open)
+    // The Linear phase type: the bands come out linCrossover.latency() samples late, so while it runs everything else
+    // (the bypassed sound, the sidechain for the displays, the LFO's place in the song) is delayed by the same amount.
+    LinearPhaseCrossover linCrossover;
+    struct DelayLine
+    {
+        std::vector<float> data[2];
+        int pos = 0;
+        void prepare(int length) { for (auto& d : data) d.assign((size_t) juce::jmax(1, length), 0.f); pos = 0; }
+        // writes every channel's sample i and returns, through out, what went in `length` samples ago
+        void push(const float* const* in, int channels, int n, float* const* out);
+    };
+    DelayLine dryDelay, scDelay;
+    juce::AudioBuffer<float> scDelayed;   // this block's sidechain, delayed (sized in prepareToPlay)
+    bool liveLinear() const;              // the parameters ask for the Linear phase type (audio or message thread)
     double bandFreePhase[3] = { 0, 0, 0 };
     float bandSmoothed[3] = { 1.f, 1.f, 1.f };
     int bandLastBin[3] = { -1, -1, -1 };

@@ -236,6 +236,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     gridBox.setDoubleClickReturnValue(true, FreeLfoProcessor::defaultGridStop);
 
     mode.onChange = [this] { bindRate(); };
+    mode.onUserSwitch = [this](bool toHz) { proc.matchRateForModeSwitch({}, toHz); };
     modeA = std::make_unique<CA>(proc.apvts, "mode", mode);
     bindRate();
     updateTab();

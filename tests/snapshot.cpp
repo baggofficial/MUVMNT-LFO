@@ -685,6 +685,39 @@ static bool headerRegression()
     return ok;
 }
 
+// The Multiband type menu lists Crossover, Linear phase, Dynamic EQ, while the parameter keeps its saved order.
+static bool engineMenuRegression()
+{
+    FreeLfoProcessor p;
+    p.setRateAndBufferSizeDetails(48000.0, 512);
+    p.prepareToPlay(48000.0, 512);
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) { std::printf("  %-64s %s\n", what, cond ? "ok" : "FAILED"); ok = ok && cond; };
+    std::printf("multiband type menu:\n");
+    setParam(p, "mb", 1.f);
+    FreeLfoEditor ed(p);
+    ed.setSize(1100, 700);
+    juce::ComboBox* box = nullptr;
+    for (auto* c : ed.getChildren())
+        if (auto* cb = dynamic_cast<juce::ComboBox*>(c); cb != nullptr && cb->getNumItems() == 3) box = cb;
+    check(box != nullptr && box->getItemText(0) == "Crossover" && box->getItemText(1) == "Linear phase" && box->getItemText(2) == "Dynamic EQ",
+          "the order is Crossover, Linear phase, Dynamic EQ");
+    if (box == nullptr) return false;
+    auto* engine = p.apvts.getRawParameterValue("mbEngine");
+    bool picks = true;
+    for (const auto& [item, value] : { std::pair { 1, 2.f }, std::pair { 2, 1.f }, std::pair { 0, 0.f } })
+    {
+        box->setSelectedItemIndex(item, juce::sendNotificationSync);
+        picks = picks && engine->load() == value;
+    }
+    check(picks, "each item sets its own type");
+    setParam(p, "mbEngine", 1.f);   // e.g. an old project with Dynamic EQ
+    check(box->getText() == "Dynamic EQ", "a saved Dynamic EQ shows as Dynamic EQ");
+    setParam(p, "mbEngine", 2.f);
+    check(box->getText() == "Linear phase", "Linear phase shows as Linear phase");
+    return ok;
+}
+
 // The 60 / 30 fps switch, and the header with it in the narrowest window, where it is fullest.
 static bool frameRateRegression(const juce::File& dir)
 {
@@ -2591,5 +2624,5 @@ int main(int argc, char** argv)
     const bool captionsOk = linkCaptionRegression();
     const bool glowOk = kickGlowRegression(dir);
     const bool polarityOk = polarityButtonRegression();
-    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
+    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
 }

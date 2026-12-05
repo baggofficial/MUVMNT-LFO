@@ -1,5 +1,6 @@
 // Build & run:  clang++ -std=c++17 tests/crossover_test.cpp -o /tmp/xotest && /tmp/xotest
 #include "../Source/Crossover.h"
+#include "../Source/LinearPhaseCrossover.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -106,6 +107,49 @@ int main()
 
     // Steeper slopes must leak less
     for (int i = 1; i < 6; ++i) assert(leak[i - 1] > leak[i]);
+
+    // Linear phase type: the bands add up to the input exactly (only later), in both channels, at any sample rate;
+    // they have the Linkwitz-Riley magnitudes; the latency is about the same time at every rate
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        LinearPhaseCrossover lp; lp.prepare(rate);
+        const int D = lp.latency();
+        assert(std::fabs(D / rate - 0.048) < 0.004);
+        for (int si = 0; si < 6; ++si)
+            for (bool three : { false, true })
+            {
+                lp.reset(); lp.setTarget(150.0, 3000.0, slopes[si], slopes[si], three);
+                std::vector<double> inL(20000), inR(20000);
+                unsigned seed = 5;
+                for (size_t i = 0; i < inL.size(); ++i) { seed = seed * 1664525u + 1013904223u; inL[i] = (seed >> 8) / 16777216.0 - 0.5; inR[i] = 0.3 * inL[i] - 0.1; }
+                double worst = 0.0;
+                for (size_t i = 0; i < inL.size(); ++i)
+                {
+                    const double x[2] = { inL[i], inR[i] };
+                    double o[2][3];
+                    lp.process(x, o);
+                    const double wantL = i >= (size_t) D ? inL[i - (size_t) D] : 0.0, wantR = i >= (size_t) D ? inR[i - (size_t) D] : 0.0;
+                    worst = std::max({ worst, std::fabs(o[0][0] + o[0][1] + o[0][2] - wantL), std::fabs(o[1][0] + o[1][1] + o[1][2] - wantR) });
+                    if (!three) assert(o[0][1] == 0.0);
+                }
+                assert(worst < 1e-12);
+            }
+        // a tone an octave below / at / above the split comes out of the low band at the drawn level
+        for (double f : { 500.0, 1000.0, 2000.0 })
+        {
+            lp.reset(); lp.setTarget(1000.0, 8000.0, Slope::dB24, Slope::dB24, true);
+            const int N = (int) rate;
+            std::vector<double> low((size_t) N);
+            for (int i = 0; i < N; ++i)
+            {
+                const double v = std::sin(2.0 * M_PI * f * i / rate), x[2] = { v, v };
+                double o[2][3];
+                lp.process(x, o);
+                low[(size_t) i] = o[0][0];
+            }
+            assert(std::fabs(amplitudeOf(low, N / 2) - LinearPhaseCrossover::lowMagnitude(f, 1000.0, Slope::dB24)) < 0.01);
+        }
+    }
 
     std::puts("crossover tests passed");
     return 0;
