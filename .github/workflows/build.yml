@@ -3,7 +3,15 @@ name: Build
 on:
   push:
     branches: [main]   # only main: publishing a release makes a tag, and that must not build the same code again
+    paths-ignore:      # text and screenshots only: nothing to build (saves Actions minutes)
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
 
 jobs:
