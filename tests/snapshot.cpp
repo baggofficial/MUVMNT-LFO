@@ -718,6 +718,137 @@ static bool engineMenuRegression()
     return ok;
 }
 
+// The sidechain trigger: its key sits among the curve tools without touching a neighbour (also in the narrowest
+// Multiband bar), and its panel drops down from the key, with a sidechain connected and without.
+static bool triggerPanelRegression(const juce::File& dir)
+{
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) { std::printf("  %-64s %s\n", what, cond ? "ok" : "FAILED"); ok = ok && cond; };
+    std::printf("sidechain trigger:\n");
+    for (const bool withSidechain : { false, true })
+    {
+        FreeLfoProcessor p;
+        bool connected = true;
+        if (withSidechain)
+        {
+            juce::AudioProcessor::BusesLayout layout;
+            layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+            layout.outputBuses = { juce::AudioChannelSet::stereo() };
+            connected = p.setBusesLayout(layout);
+        }
+        p.setRateAndBufferSizeDetails(48000.0, 512);
+        p.prepareToPlay(48000.0, 512);
+        setParam(p, "trigger", withSidechain ? 1.f : 0.f);
+        PaperLookAndFeel laf; laf.applyColours();
+        for (const bool multiband : { false, true })
+        {
+            setParam(p, "mb", multiband ? 1.f : 0.f);
+            FreeLfoEditor ed(p);
+            ed.setSize(multiband ? 880 : 960, multiband ? 500 : 610);
+            TriggerKey* key = nullptr;
+            for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) key = k;
+            check(key != nullptr && key->isVisible() && ed.getLocalBounds().contains(key->getBounds()), multiband ? "Multiband: the key is in the window" : "the key is in the window");
+            if (key == nullptr) { ok = false; continue; }
+            bool clear = true;
+            for (auto* c : ed.getChildren())
+                if (c != key && c->isVisible() && c->getBounds().getHeight() < 60 && c->getBounds().intersects(key->getBounds())) clear = false;
+            check(clear, multiband ? "Multiband: the key touches no neighbour" : "the key touches no neighbour");
+            if (withSidechain && connected)
+            {   // a few kicks so the level meter has something to show
+                juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi;
+                long t = 0;
+                for (int b = 0; b < 60; ++b)
+                {
+                    for (int i = 0; i < 512; ++i, ++t)
+                    {
+                        const double ts = std::fmod((double) t / 48000.0, 0.45);
+                        const float v = (float) (0.7 * std::sin(2.0 * juce::MathConstants<double>::pi * 55.0 * ts) * std::exp(-ts / 0.1));
+                        buf.setSample(0, i, 0.3f); buf.setSample(1, i, 0.3f); buf.setSample(2, i, v); buf.setSample(3, i, v);
+                    }
+                    p.processBlock(buf, midi);
+                }
+            }
+            auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<TriggerPanel>(p, laf), nullptr);
+            const auto shot = ed.createComponentSnapshot(ed.getLocalBounds(), true, multiband ? 1.f : 1.f);
+            save(shot, dir.getChildFile(juce::String("trigger_panel") + (multiband ? "_multiband" : "") + (withSidechain ? "_on" : "_off") + ".png"));
+            popup.reset();
+        }
+    }
+    return ok;
+}
+
+// The trigger's kick marker on the curve: shows where the kick lands (Pre-duck over the cycle), and its handle sets Pre-duck.
+static bool triggerMarkerRegression(const juce::File& dir)
+{
+    FreeLfoProcessor p;
+    p.setRateAndBufferSizeDetails(48000.0, 512);
+    p.prepareToPlay(48000.0, 512);
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) { std::printf("  %-64s %s\n", what, cond ? "ok" : "FAILED"); ok = ok && cond; };
+    std::printf("trigger kick marker:\n");
+    setParam(p, "mode", 1.f); setParam(p, "hz", 8.f);   // a cycle of 125 ms
+    { juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer midi; p.processBlock(buf, midi); }   // so the plugin has worked out the cycle length
+    EnvelopeEditor ed(p, 0);
+    ed.setBounds(0, 0, 800, 400);
+    MouseDriver m { ed };
+    const auto plot = ed.plotBounds();
+    auto pre = [&] { return p.apvts.getRawParameterValue("trigPre")->load(); };
+    auto tabAt = [&](float x) { return juce::Point<float>(plot.getX() + x * plot.getWidth(), 3.f); };
+
+    setParam(p, "trigger", 0.f);
+    m.down(tabAt(0.f)); m.drag(tabAt(0.1f)); m.up(tabAt(0.1f));
+    check(pre() == 0.f, "trigger off: no handle (a drag along the top does nothing)");
+
+    setParam(p, "trigger", 1.f);
+    m.down(tabAt(0.f)); m.drag(tabAt(0.04f)); m.drag(tabAt(0.08f)); m.up(tabAt(0.08f));
+    check(std::fabs(pre() - 10.f) < 0.15f, "dragging the handle to 8% of the cycle sets Pre-duck to 10 ms");
+    save(ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.0f), dir.getChildFile("trigger_marker.png"));
+
+    m.down(tabAt(0.08f)); m.drag(tabAt(0.9f)); m.up(tabAt(0.9f));
+    check(pre() == 30.f, "dragging far to the right stops at 30 ms");
+    m.down(tabAt(30.f / 125.f)); m.drag(tabAt(-0.5f)); m.up(tabAt(-0.5f));
+    check(pre() == 0.f, "dragging far to the left stops at 0");
+
+    setParam(p, "trigPre", 12.f);
+    m.down({ plot.getX() + plot.getWidth() * 0.5f, plot.getCentreY() }); m.up({ plot.getX() + plot.getWidth() * 0.5f, plot.getCentreY() });
+    check(pre() == 12.f, "a click on the graph itself leaves Pre-duck alone");
+    ed.mouseDoubleClick(m.make(tabAt(12.f / 125.f), false, juce::ModifierKeys::leftButtonModifier));
+    check(pre() == 0.f, "double-clicking the handle resets Pre-duck");
+
+    // it follows the cycle: at 1/4 note (461 ms at 130 bpm) 10 ms is a thin sliver, at 4 Hz it is 4% of the cycle
+    setParam(p, "trigPre", 10.f); setParam(p, "hz", 4.f);
+    { juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer midi; p.processBlock(buf, midi); }
+    m.down(tabAt(0.04f)); m.drag(tabAt(0.04f)); m.up(tabAt(0.04f));
+    check(std::fabs(pre() - 10.f) < 0.15f, "at 4 Hz (250 ms) the handle for 10 ms sits at 4% of the cycle");
+
+    // double-click the dashed line: a pinned point at 0%
+    auto pins = [&] { int n = 0; for (const auto& pt : p.getEnvelope(0).points) n += pt.kick ? 1 : 0; return n; };
+    auto total = [&] { return (int) p.getEnvelope(0).points.size(); };
+    const auto lineAt = juce::Point<float>(plot.getX() + 0.04f * plot.getWidth(), plot.getY() + plot.getHeight() * 0.3f);
+    const int n0 = total();
+    ed.mouseDoubleClick(m.make(lineAt, false, juce::ModifierKeys::leftButtonModifier));
+    check(pins() == 1 && total() == n0 + 1, "double-clicking the dashed line adds one pinned point");
+    float px = -1.f, py = -1.f;
+    for (const auto& pt : p.getEnvelope(0).points) if (pt.kick) { px = pt.x; py = pt.y; }
+    check(std::fabs(px - 0.04f) < 0.002f && py < 0.001f, "the pinned point sits at 0% right on the line");
+    ed.mouseDoubleClick(m.make(lineAt, false, juce::ModifierKeys::leftButtonModifier));
+    check(pins() == 1 && total() == n0 + 1, "a second double-click on the line adds nothing");
+    setParam(p, "trigPre", 20.f);
+    p.syncKickAnchors();
+    for (const auto& pt : p.getEnvelope(0).points) if (pt.kick) px = pt.x;
+    check(std::fabs(px - 0.08f) < 0.002f, "moving the handle moves the pinned point with it");
+    save(ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.0f), dir.getChildFile("trigger_pinned.png"));
+    {   // dragging the pinned point keeps its x
+        const auto at = juce::Point<float>(plot.getX() + px * plot.getWidth(), plot.getBottom());
+        m.down(at); m.drag(at + juce::Point<float>(60.f, -40.f)); m.up(at + juce::Point<float>(60.f, -40.f));
+        float x2 = -1.f; for (const auto& pt : p.getEnvelope(0).points) if (pt.kick) x2 = pt.x;
+        check(pins() == 1 && std::fabs(x2 - px) < 0.002f, "dragging the pinned point leaves it on the line");
+    }
+    ed.mouseDoubleClick(m.make({ plot.getX() + px * plot.getWidth(), plot.getBottom() }, false, juce::ModifierKeys::leftButtonModifier));
+    check(pins() == 0 && total() == n0, "double-clicking the pinned point removes it");
+    return ok;
+}
+
 // The 60 / 30 fps switch, and the header with it in the narrowest window, where it is fullest.
 static bool frameRateRegression(const juce::File& dir)
 {
@@ -2624,5 +2755,5 @@ int main(int argc, char** argv)
     const bool captionsOk = linkCaptionRegression();
     const bool glowOk = kickGlowRegression(dir);
     const bool polarityOk = polarityButtonRegression();
-    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
+    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && triggerPanelRegression(dir) && triggerMarkerRegression(dir) && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
 }

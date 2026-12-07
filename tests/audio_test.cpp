@@ -1095,7 +1095,7 @@ static void testFuzz()
         long settledSamples = 0; // samples since the signal path last changed (a switch makes a short dip)
         auto structure = [&] {
             auto v = [&](const char* id) { return (int) r.p.apvts.getRawParameterValue(id)->load(); };
-            return v("bypass") * 10000 + v("mbEngine") * 100000 + v("mb") * 1000 + v("mbBands") * 100 + v("slopeLow") * 10 + v("slopeHigh");   // bypass counts: while bypassed the path switch is paused, so un-bypassing fades through the old path
+            return v("bypass") * 10000 + v("mbEngine") * 100000 + v("mb") * 1000 + v("mbBands") * 100 + v("slopeLow") * 10 + v("slopeHigh") + r.p.wantedLatency() * 1000000;   // (a pre-duck delay counts too) bypass counts: while bypassed the path switch is paused, so un-bypassing fades through the old path
         };
         int lastStructure = structure();
         for (int b = 0; b < 3000; ++b)
@@ -1130,7 +1130,7 @@ static void testFuzz()
                     const float o = buf.getSample(ch, i);
                     if (!std::isfinite(o)) finite = false;
                     if (std::fabs(o) > 4.f) bounded = false;
-                    if (!mb && settledSamples > (long) (0.1 * c.sr) && std::fabs(o) > std::fabs(original[(size_t) i]) * 1.000001f + 1e-9f) singleNeverLouder = false;
+                    if (!mb && r.p.wantedLatency() == 0 && settledSamples > (long) (0.1 * c.sr) && std::fabs(o) > std::fabs(original[(size_t) i]) * 1.000001f + 1e-9f) singleNeverLouder = false;
                 }
             settledSamples += c.block;
             if (r.host.playing) r.host.ppq += (double) c.block * r.host.bpm / 60.0 / c.sr;
@@ -1262,6 +1262,290 @@ static void testTiming()
 
 // ---------------------------------------------------------------------------------------------
 // 10. Sidechain bus, state, real-time safety, threads
+// ---------------------------------------------------------------------------------------------
+// 10b. Sidechain trigger: a kick in the sidechain starts the curve
+// ---------------------------------------------------------------------------------------------
+// A rig with the sidechain bus on; renders main + sidechain together
+struct ScRig
+{
+    Rig r;
+    bool ok = false;
+    explicit ScRig(double sr = 48000.0) : r(sr)
+    {
+        juce::AudioProcessor::BusesLayout layout;
+        layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+        layout.outputBuses = { juce::AudioChannelSet::stereo() };
+        ok = r.p.setBusesLayout(layout);
+        r.p.prepareToPlay(sr, 512);
+    }
+    Stereo render(const Stereo& in, const Stereo& sc, const std::vector<int>& sizes)
+    {
+        const size_t n = in[0].size();
+        Stereo out { Sig(n), Sig(n) };
+        size_t pos = 0; int bi = 0;
+        while (pos < n)
+        {
+            const int size = (int) std::min<size_t>((size_t) sizes[(size_t) bi++ % sizes.size()], n - pos);
+            juce::AudioBuffer<float> buf(4, size); juce::MidiBuffer midi;
+            for (int i = 0; i < size; ++i)
+                for (int ch = 0; ch < 2; ++ch) { buf.setSample(ch, i, in[(size_t) ch][pos + (size_t) i]); buf.setSample(2 + ch, i, sc[(size_t) ch][pos + (size_t) i]); }
+            r.p.processBlock(buf, midi);
+            for (int i = 0; i < size; ++i) for (int ch = 0; ch < 2; ++ch) out[(size_t) ch][pos + (size_t) i] = buf.getSample(ch, i);
+            pos += (size_t) size;
+            if (r.host.playing) r.host.ppq += (double) size * r.host.bpm / 60.0 / r.sr;
+        }
+        return out;
+    }
+};
+
+// kicks (a 50 Hz body with a fast sweep and a click) starting at the given samples
+static Stereo kicks(size_t n, const std::vector<size_t>& at, double sr, float amp = 0.9f)
+{
+    Stereo s { Sig(n, 0.f), Sig(n, 0.f) };
+    for (size_t s0 : at)
+    {
+        double ph = 0.0;
+        for (size_t i = 0; i < (size_t) (0.3 * sr) && s0 + i < n; ++i)
+        {
+            const double t = (double) i / sr;
+            ph += 2.0 * 3.14159265358979323846 * (50.0 + 250.0 * std::exp(-t / 0.018)) / sr;
+            const float v = amp * (float) (std::sin(ph) * std::exp(-t / 0.12) * (t < 0.0005 ? t / 0.0005 : 1.0));
+            s[0][s0 + i] += v; s[1][s0 + i] += v;
+        }
+    }
+    return s;
+}
+
+static void testSidechainTrigger()
+{
+    section("10b. Sidechain trigger: the kick starts the curve, with no delay of its own");
+    constexpr double sr = 48000.0;
+    const size_t n = (size_t) (sr * 4.2);
+    std::vector<size_t> at;
+    for (int k = 0; k < 5; ++k) at.push_back((size_t) (sr * (0.2 + 0.8 * k)));   // a kick every 0.8 s
+    const auto sc = kicks(n, at, sr);
+    Envelope ramp; ramp.points = { { 0.f, 0.f }, { 0.8f, 1.f }, { 1.f, 0.f } };   // up from 0 at the hit to 1 at 80% of the cycle (the closing drop is not played)
+
+    auto setup = [&](ScRig& t, bool multiband, int engine = 0) {
+        t.r.allCurves(ramp);
+        t.r.param("mode", 1.f); t.r.param("hz", 2.f);   // one cycle takes 0.5 s
+        t.r.param("trigger", 1.f); t.r.param("trigThresh", -24.f); t.r.param("trigHold", 50.f);
+        t.r.param("mb", multiband ? 1.f : 0.f); t.r.param("mbEngine", (float) engine);
+        t.r.param("mbLink", 1.f);
+        t.r.p.updateLatency();   // the host asks for the latency again after a change (the plugin's timer does this)
+    };
+    const auto in = dc(n, 1.f);
+
+    {   // single band
+        ScRig t; setup(t, false);
+        const auto out = t.render(in, sc, { 512 });
+        const unsigned hits = t.r.p.trigHits.load();
+        check(t.ok && hits == 5, "five kicks give five hits", fmt("%u hits", hits));
+        check(t.r.p.getLatencySamples() == 0, "the trigger adds no latency");
+        bool rests = true, ducks = true, mid = true, back = true;
+        for (size_t s0 : at)
+        {
+            rests = rests && out[0][s0 - 100] > 0.999f;                          // before the kick: full level
+            ducks = ducks && out[0][s0 + 48] < 0.08f;                              // 1 ms in: the duck has started (the cycle's start is 0)
+            mid = mid && std::fabs(out[0][s0 + 9600] - 0.5f) < 0.06f;              // 0.2 s in (half of the 80% rise): half way up the ramp
+            back = back && out[0][s0 + 20000] > 0.999f && out[0][s0 + 30000] > 0.999f;   // after the rise: it waits at full level, and the closing drop is never played
+        }
+        check(rests && ducks && mid && back, "waits at full level, ducks within 1 ms of the kick, runs once, then waits again",
+              fmt("rest %d, duck %d, mid %d, back %d; at kick 0: %.3f / %.3f / %.3f / %.3f", rests, ducks, mid, back,
+                  out[0][at[0] - 100], out[0][at[0] + 48], out[0][at[0] + 9600], out[0][at[0] + 30000]));
+        check(std::fabs(out[0][at[0] + 9600] - out[1][at[0] + 9600]) < 1e-6f, "both channels get the same gain");
+
+        // the result does not depend on how the host cuts the audio into blocks
+        ScRig u; setup(u, false);
+        const auto odd = u.render(in, sc, { 37, 100, 1, 511, 64 });
+        check(maxDiff(out[0], odd[0]) < 1e-6f, "the same result with odd block sizes", fmt("max difference %g", maxDiff(out[0], odd[0])));
+    }
+    {   // hold-off: a second kick-like hit inside the hold-off is not a new hit
+        ScRig t; setup(t, false); t.r.param("trigHold", 200.f);
+        const auto twin = kicks(n, { (size_t) (sr * 0.2), (size_t) (sr * 0.2) + (size_t) (sr * 0.06) }, sr);
+        t.render(in, twin, { 512 });
+        check(t.r.p.trigHits.load() == 1, "a hit inside the hold-off is ignored", fmt("%u hits", t.r.p.trigHits.load()));
+        ScRig q; setup(q, false); q.r.param("trigHold", 20.f);
+        q.render(in, twin, { 512 });
+        check(q.r.p.trigHits.load() == 2, "with a short hold-off the second one counts", fmt("%u hits", q.r.p.trigHits.load()));
+    }
+    {   // a roll: eight kicks 100 ms apart, each landing on the tail of the one before, are eight hits
+        ScRig t; setup(t, false);
+        std::vector<size_t> roll;
+        for (int k = 0; k < 8; ++k) roll.push_back((size_t) (sr * (0.2 + 0.1 * k)));
+        t.render(in, kicks(n, roll, sr), { 512 });
+        check(t.r.p.trigHits.load() == 8, "a roll of eight kicks 100 ms apart gives eight hits", fmt("%u hits", t.r.p.trigHits.load()));
+        ScRig q; setup(q, false);
+        q.render(in, kicks(n, { (size_t) (sr * 0.5) }, sr, 0.9f), { 512 });
+        check(q.r.p.trigHits.load() == 1, "one long kick is one hit (its rectified wobble is not a second kick)");
+    }
+    {   // the threshold: a kick below it does nothing, and hi-hat like highs never count
+        ScRig t; setup(t, false); t.r.param("trigThresh", -6.f);
+        t.render(in, kicks(n, at, sr, 0.1f), { 512 });
+        check(t.r.p.trigHits.load() == 0, "a kick below the threshold does not trigger");
+        ScRig h; setup(h, false);
+        h.render(in, sine(n, 8000.0, sr, 0.9f), { 512 });
+        check(h.r.p.trigHits.load() == 0, "a loud 8 kHz tone does not trigger (only the lows count)");
+    }
+    {   // off, or no sidechain connected: the plugin behaves as it always did
+        ScRig on; setup(on, false);
+        Rig plain; plain.allCurves(ramp); plain.param("mode", 1.f); plain.param("hz", 2.f);
+        const auto expect = plain.render(in);
+        Rig lonely; lonely.allCurves(ramp); lonely.param("mode", 1.f); lonely.param("hz", 2.f); lonely.param("trigger", 1.f);
+        const auto got = lonely.render(in);
+        check(maxDiff(got[0], expect[0]) == 0.f, "trigger on without a sidechain connected: unchanged");
+        ScRig off; setup(off, false); off.r.param("trigger", 0.f);
+        const auto o = off.render(in, sc, { 512 });
+        check(maxDiff(o[0], expect[0]) == 0.f, "trigger off: the loud sidechain changes nothing");
+    }
+    for (int type : { 0, 2 })   // Multiband (Crossover) and Linear phase
+    {
+        ScRig t; setup(t, true, type);
+        // the audio goes through the split: use a steady low tone so each band's gain shows in the level
+        const auto tone = sine(n, 60.0, sr, 0.5f);
+        const auto out = t.render(tone, sc, { 512 });
+        const size_t late = type == 2 ? (size_t) t.r.p.getLatencySamples() : 0;
+        check(t.ok && t.r.p.trigHits.load() == 5, type ? "Linear phase: five kicks give five hits" : "Multiband: five kicks give five hits");
+        // level of the output around a kick, against the level far from one
+        auto level = [&](size_t from, size_t len) { double a = 0; for (size_t i = from; i < from + len; ++i) a += (double) out[0][i] * out[0][i]; return std::sqrt(a / (double) len); };
+        const size_t s0 = at[2];
+        const double before = level(s0 + late - 2400, 1200), during = level(s0 + late + 200, 600), after = level(s0 + late + 30000, 1200);
+        check(before > 0.2 && during < 0.3 * before && after > 0.2,
+              type ? "Linear phase: the duck lands on the delayed kick, not before it" : "Multiband: the duck follows the kick",
+              fmt("before %.3f, during %.3f, after %.3f", before, during, after));
+        if (type == 2) check(t.r.p.getLatencySamples() > 0, "Linear phase keeps reporting its own latency with the trigger on");
+        else check(t.r.p.getLatencySamples() == 0, "Multiband: the trigger adds no latency");
+    }
+    {   // no memory is allocated on the audio thread with the trigger working (or only watching, with its panel open)
+        for (int type : { 0, 1, 2 })
+            for (const bool watching : { false, true })
+                for (const bool editorOpen : { false, true })
+                for (const float preMs : { 0.f, 8.f })
+                {
+                    ScRig t; setup(t, type > 0, type == 2 ? 2 : 0);
+                    t.r.param("trigPre", preMs); t.r.p.updateLatency();
+                    if (watching) { t.r.param("trigger", 0.f); t.r.p.trigMonitor.store(true); }
+                    t.r.p.editorOpen.store(editorOpen);
+                    const auto kk = kicks(512 * 8, { 100, 2100 }, sr);
+                    juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi;
+                    auto fill = [&](int blockNo) {
+                        for (int i = 0; i < 512; ++i)
+                        {
+                            const size_t at = (size_t) ((blockNo % 8) * 512 + i);
+                            buf.setSample(0, i, 0.1f); buf.setSample(1, i, 0.1f); buf.setSample(2, i, kk[0][at]); buf.setSample(3, i, kk[0][at]);
+                        }
+                    };
+                    for (int i = 0; i < 100; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
+                    t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
+                    for (int i = 0; i < 1000; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
+                    g_countAllocs = false; t_isAudioThread = false;
+                    check(g_allocs.load() == 0,
+                          fmt("trigger %s, %s, editor %s, pre-duck %.0f ms: no allocations", watching ? "watching" : "on", type == 2 ? "Linear phase" : type ? "multiband" : "single band", editorOpen ? "open" : "closed", preMs),
+                          fmt("%ld allocations", g_allocs.load()));
+                    t.r.p.trigMonitor.store(false);
+                }
+    }
+    {   // a curve whose last stretch rises (like the "Late rise" preset) plays through and rests at full level: never stuck low
+        Envelope lateRise; lateRise.points = { { 0.f, 1.f }, { 0.03f, 0.f }, { 0.55f, 0.f }, { 1.f, 1.f } };
+        ScRig t; setup(t, false); t.r.allCurves(lateRise);
+        const auto out = t.render(in, sc, { 512 });
+        bool ok = true;
+        for (size_t s0 : at) ok = ok && out[0][s0 + 5000] < 0.01f && out[0][s0 + 25000] > 0.99f && out[0][s0 + 30000] > 0.999f;
+        check(ok, "a curve ending in a rise plays through and then waits at full level (not stuck at the low point)");
+    }
+    {   // Pre-duck: the audio is delayed so the curve can start before the kick is heard
+        Envelope dip; dip.points = { { 0.f, 1.f }, { 0.02f, 0.f }, { 0.1f, 1.f }, { 1.f, 1.f } };   // down to 0 after 10 ms (a 0.5 s cycle), back up by 50 ms
+        auto peakOf = [](const Sig& x, size_t from, size_t len) { float m = 0.f; for (size_t i = from; i < from + len && i < x.size(); ++i) m = std::max(m, std::fabs(x[i])); return m; };
+        const auto k = kicks(n, at, sr);
+        for (const float preMs : { 0.f, 10.f })
+        {
+            ScRig t; setup(t, false); t.r.allCurves(dip); t.r.param("trigPre", preMs); t.r.p.updateLatency();
+            const int pre = juce::roundToInt(preMs * 0.001 * sr);
+            check(t.r.p.getLatencySamples() == pre, preMs > 0.f ? "pre-duck 10 ms: the plugin reports 480 samples of latency" : "pre-duck 0: no latency", fmt("%d samples", t.r.p.getLatencySamples()));
+            const auto out = t.render(k, sc, { 512 });
+            bool allOk = true; double worstRatio = 0.0, bestRatio = 1e9;
+            for (size_t s0 : at)
+            {
+                const double heard = (double) peakOf(out[0], s0 + (size_t) pre, 120) / (double) peakOf(k[0], s0, 120);   // how much of the kick's first 2.5 ms gets through
+                worstRatio = std::max(worstRatio, heard); bestRatio = std::min(bestRatio, heard);
+            }
+            if (preMs > 0.f) allOk = worstRatio < 0.1; else allOk = bestRatio > 0.5;
+            check(allOk, preMs > 0.f ? "pre-duck 10 ms: the kick arrives into a gain that is already down (under 10% gets through)" : "pre-duck 0: the kick's start gets through (the duck starts with it)",
+                  fmt("%.3f", preMs > 0.f ? worstRatio : bestRatio));
+        }
+        {   // odd block sizes: the same
+            ScRig a1; setup(a1, false); a1.r.allCurves(dip); a1.r.param("trigPre", 10.f); a1.r.p.updateLatency();
+            ScRig b1; setup(b1, false); b1.r.allCurves(dip); b1.r.param("trigPre", 10.f); b1.r.p.updateLatency();
+            const auto x1 = a1.render(in, kicks(n, at, sr), { 512 }), x2 = b1.render(in, kicks(n, at, sr), { 37, 100, 1, 511, 64 });
+            check(maxDiff(x1[0], x2[0]) < 1e-6f, "pre-duck: the same result with odd block sizes");
+        }
+        {   // bypassed: the dry sound is delayed by the same amount, so bypass never moves it in time
+            ScRig t; setup(t, false); t.r.param("trigPre", 10.f); t.r.param("bypass", 1.f); t.r.p.updateLatency();
+            const auto noiseIn = noise(n, 33);
+            const auto out = t.render(noiseIn, kicks(n, at, sr, 0.f), { 512 });
+            float worst = 0.f;
+            for (size_t i = 5000; i < n; ++i) worst = std::max(worst, std::fabs(out[0][i] - noiseIn[0][i - 480]));
+            check(worst < 1e-6f, "pre-duck, bypassed: the output is the input delayed by the latency, exactly", fmt("max difference %g", worst));
+        }
+        // trigger off: the pre-duck knob does nothing (no latency, no delay)
+        { ScRig t; setup(t, false); t.r.param("trigger", 0.f); t.r.param("trigPre", 10.f); t.r.p.updateLatency();
+          check(t.r.p.getLatencySamples() == 0, "pre-duck with the trigger off: no latency"); }
+        // Linear phase: a pre-duck costs no extra latency, the trigger just listens earlier than the audio is delayed
+        for (const float preMs : { 0.f, 10.f })
+        {
+            ScRig t; setup(t, true, 2); t.r.allCurves(dip); t.r.param("trigPre", preMs); t.r.p.updateLatency();
+            const size_t D = (size_t) t.r.p.getLatencySamples();
+            const auto tone = sine(n, 60.0, sr, 0.5f);
+            const auto out = t.render(tone, sc, { 512 });
+            auto level = [&](size_t from, size_t len) { double a = 0; for (size_t i = from; i < from + len; ++i) a += (double) out[0][i] * out[0][i]; return std::sqrt(a / (double) len); };
+            const size_t s0 = at[2];
+            const double before = level(s0 + D - 2400, 1200), atKick = level(s0 + D, 100);
+            check(D > 0 && (size_t) t.r.p.getLatencySamples() == D, "Linear phase: the latency stays its own with a pre-duck", fmt("%zu samples", D));
+            check(preMs > 0.f ? atKick < 0.15 * before : atKick > 0.5 * before,
+                  preMs > 0.f ? "Linear phase, pre-duck 10 ms: the sound is already down when the kick arrives" : "Linear phase, pre-duck 0: the duck starts with the kick",
+                  fmt("before %.3f, at the kick %.3f", before, atKick));
+        }
+    }
+    {   // a point pinned to the kick line follows Pre-duck and the cycle length
+        Envelope pin; pin.points = { { 0.f, 1.f }, { 0.5f, 0.f }, { 1.f, 1.f } };
+        pin.points[1].kick = true;
+        ScRig t; setup(t, false); t.r.allCurves(pin);
+        auto pinX = [&] { for (const auto& pt : t.r.p.getEnvelope(0).points) if (pt.kick) return pt.x; return -1.f; };
+        t.r.param("mode", 1.f); t.r.param("hz", 8.f); t.r.param("trigPre", 10.f);
+        { juce::AudioBuffer<float> b(4, 512); juce::MidiBuffer m; t.r.p.processBlock(b, m); }
+        t.r.p.syncKickAnchors();
+        check(std::fabs(pinX() - 0.08f) < 0.002f, "pinned point: 10 ms at 8 Hz sits at 0.08 of the cycle", fmt("%.4f", pinX()));
+        t.r.param("hz", 4.f);
+        { juce::AudioBuffer<float> b(4, 512); juce::MidiBuffer m; t.r.p.processBlock(b, m); }
+        t.r.p.syncKickAnchors();
+        check(std::fabs(pinX() - 0.04f) < 0.002f, "pinned point: at 4 Hz it moves to 0.04", fmt("%.4f", pinX()));
+        t.r.param("trigPre", 0.f); t.r.p.syncKickAnchors();
+        check(std::fabs(pinX() - 0.002f) < 0.0005f, "pinned point: with Pre-duck at 0 it stops at the left edge", fmt("%.4f", pinX()));
+        t.r.param("trigPre", 10.f); t.r.p.syncKickAnchors();
+        const float before = pinX();
+        t.r.param("trigger", 0.f); t.r.param("trigPre", 20.f); t.r.p.syncKickAnchors();
+        check(pinX() == before, "pinned point: stays put while the trigger is off");
+    }
+    {   // the playhead waits (resting) until a kick, runs during the curve, rests again after it
+        ScRig t; setup(t, false); t.r.allCurves(ramp);
+        t.r.param("mode", 1.f); t.r.param("hz", 2.f);
+        const size_t m = 48000 * 2;
+        const auto k = kicks(m, { 4800 }, sr);
+        auto state = [&](size_t upTo) { ScRig u; setup(u, false); u.r.allCurves(ramp); u.r.param("mode", 1.f); u.r.param("hz", 2.f);
+            const auto kk = kicks(upTo, { 4800 }, sr); Stereo in { Sig(upTo, 1.f), Sig(upTo, 1.f) };
+            u.render(in, kk, { 512 }); return u.r.p.uiResting[0].load(); };
+        (void) k;
+        check(state(2400) && ! state(7200) && state(40000), "playhead: resting before the kick, moving during the curve, resting after it");
+    }
+    {   // a 44.1 kHz host works the same
+        ScRig t(44100.0); t.r.allCurves(ramp); t.r.param("mode", 1.f); t.r.param("hz", 2.f); t.r.param("trigger", 1.f);
+        const size_t m = 44100 * 2;
+        const auto k = kicks(m, { 4410 }, 44100.0);
+        const auto out = t.render(dc(m, 1.f), k, { 512 });
+        check(t.r.p.trigHits.load() == 1 && out[0][4410 + 44] < 0.08f && out[0][4410 - 50] > 0.999f, "44.1 kHz: the duck starts within 1 ms of the kick");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 static void testSidechainBus()
 {
@@ -2240,6 +2524,7 @@ int main()
     testTiming();
     testModeSwitchMatch();
     testSidechainBus();
+    testSidechainTrigger();
     testState();
     testDamagedProjects();
     testPointLimitState();

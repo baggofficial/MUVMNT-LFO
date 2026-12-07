@@ -40,9 +40,10 @@ Version 0.1.7 beta. Click your system to download the plugin, then follow [Insta
 ## Features
 
 - **Curve editor** with After Effects-style bezier handles, or a Simple mode with one draggable diamond per segment. Up to 64 points, grid snapping and undo / redo.
-- **Presets:** 19 factory shapes, 8 all-band Multiband presets, your own saved presets, and copy / paste between plugin instances.
-- **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger. Switching between the two keeps the speed, at your DAW's tempo. Plus Depth, Smooth and Offset.
+- **Presets:** 20 factory shapes, 8 all-band Multiband presets, your own saved presets, and copy / paste between plugin instances.
+- **Timing:** synced to the song from 8 bars to 1/64 (with dotted and triplet), or free-running from 0.01 to 40 Hz with optional MIDI retrigger, or started by each kick with the sidechain trigger. Switching between the two keeps the speed, at your DAW's tempo. Plus Depth, Smooth and Offset.
 - **Multiband:** 2 or 3 bands, each with its own curve, rate, depth, smoothing, offset, volume and solo. Choose **Crossover** (6 to 96 dB/octave), **Dynamic EQ** (zero latency, closest to the original) or **Linear phase** (the Crossover's slopes with no phase shift, at the cost of latency), with a live spectrum behind the splits.
+- **Sidechain trigger:** an optional mode where each kick in the sidechain starts the curve, whatever the tempo, with no added latency.
 - **Auto Curve:** turns your sidechain kick into an editable curve, with **Simple**, **Detailed** and, in Full Band, **Maximize**.
 - **Visual feedback:** input and output waveforms on the curve, the sidechain kick with hatching where it overlaps your sound, a click-risk meter and IN / OUT peak meters. When your DAW stops, the graph holds what it last showed.
 - **Mix checks:** a **kick + output** view of the two added together, an optional warning where they cancel, a choice of how the kick is drawn (including the whole kick in Multiband, or not at all), and a button that hides the curve so you can see the audio.
@@ -54,7 +55,7 @@ Version 0.1.7 beta. Click your system to download the plugin, then follow [Insta
 Looking for a **free LFO Tool alternative**, a **free Kickstart (or Kickstart 2) alternative**, or a free **ShaperBox / VolumeShaper-style volume shaper**? This plugin does that job: draw a volume curve, sync it to your song and duck your bass or synths under the kick, as a **free sidechain plugin** without a sidechain compressor. It works as a free LFO VST for volume.
 
 - **Free and open source,** with no trial, no licence key and no account. Windows and macOS, VST3.
-- **Draw your own pump,** with bezier handles, a grid, 19 factory shapes and your own saved presets. It runs per bar or per beat, from 8 bars down to 1/64, including dotted and triplet. Or free-run it in Hz.
+- **Draw your own pump,** with bezier handles, a grid, 20 factory shapes and your own saved presets. It runs per bar or per beat, from 8 bars down to 1/64, including dotted and triplet. Or free-run it in Hz.
 - **Auto Curve** reads your sidechained kick and draws the ducking curve for you, so you don't have to guess where the room is.
 - **Multiband mode** ducks only the lows (or any band) and leaves the highs alone, which is how many people sidechain a bass without losing the top end.
 - **Checks for your mix:** see the kick and your sound added together, with a warning where they cancel.
@@ -96,7 +97,21 @@ Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX a
 
 In other DAWs, route your kick into the plugin's sidechain input in the same way. Only FL Studio has been tried by hand.
 
-The sidechain only shows your kick and feeds **Auto Curve**. It doesn't start the curve: that follows your DAW's tempo.
+By default the sidechain only shows your kick and feeds **Auto Curve**, and the curve follows your DAW's tempo. To make each kick start the curve instead, switch on the [sidechain trigger](#sidechain-trigger).
+
+### Sidechain trigger
+
+Off by default. Click **Trigger** (in the bar above the graph) to open its panel:
+
+- **Sidechain trigger** switches it on. Each kick in the sidechain then starts the curve from the beginning, at any tempo and in any rate mode. The curve plays once, then waits at full level for the next kick.
+- **Threshold:** the level a kick has to reach. The bar shows your sidechain's level live (it works with the trigger still off, so you can set the threshold first). Drag the yellow marker just under your kick's peaks. Double-click to reset.
+- **Hold-off:** the shortest time between two kicks (5 to 500 ms). The default 60 ms suits 1/16 rolls at up to about 200 bpm.
+- **Pre-duck** (0 to 30 ms, off by default): starts the curve *before* the kick is heard, so the sound dips just before the kick or snare and the hit lands harder. The plugin can't hear the future, so it delays the audio by that much and tells your DAW, which delays your other tracks to match. While the trigger is on, the graph shows a dashed **KICK line** with the time before it tinted: that tinted part is the pre-duck. Drag the small handle at the top of the line to set Pre-duck (double-click it to reset), then draw the curve so it falls from 100% to 0% inside the tinted part. **Double-click the dashed line** to pin a point at 0% to it: the point follows the line when you move the handle or change the Rate, so the curve is at 0% exactly when the kick lands (drag it up and down for the curve's shape; double-click it to unpin). While the trigger waits for a kick, the playhead rests at the start of the cycle instead of creeping forward. Use a curve that starts at full level and dips quickly, like the **Pre-duck pump** preset. The line sits at Pre-duck divided by the cycle length, so a short Rate (1/16, or a few Hz) gives you more room to draw in. In Multiband's Linear phase type it costs nothing extra: that type already delays everything by about 48 ms, so the trigger just listens earlier. Without the trigger, in Sync mode, you can draw a dip that ends right on the beat with no latency at all (the default pump does a short one); that only works for hits on the grid.
+- The lamp in the panel and on the **Trigger** key flashes on every kick it finds.
+
+How the curve plays: the **Rate** sets how long the whole curve takes (a note value follows your tempo, or Hz). A curve always ends at the height it starts at, so the default pump ends with a drop back to 0 that sets up the next loop. That closing drop is not played: the curve plays up to the point before it and holds there (full level, for the default pump). A curve whose last stretch rises or stays level (like **Late rise** or **Pre-duck pump**) plays all the way. Offset still moves the start. In Multiband every band restarts together, each with its own curve and rate.
+
+Finding a kick adds no latency (only Pre-duck does): a kick is found in about a millisecond or less, and only the part of the kick below about 150 Hz counts, so hi-hats and snares don't trigger it. Slow-attack kicks are found a few milliseconds late. In Multiband's Linear phase type the sidechain is delayed with the audio, so the curve still starts with the kick. With no sidechain connected, the plugin works as if the trigger were off.
 
 ## Using it
 
@@ -126,6 +141,7 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | **Reset Curve** | Restore the current curve to its default |
 | Double-click or right-click a knob | Type an exact value (rates accept `1/8`, `8`, `1 bar`...). Right-click also has Reset and your DAW's options, such as automation, if it provides them |
 | Ctrl/Cmd-click or Alt-click a knob | Reset it |
+| **Trigger** (top bar, left of the curve tools) | Open the sidechain trigger panel: on / off, threshold, hold-off |
 | **Note / Hz** switch (left of Rate) | Rate synced to the song, or in Hz. In Full Band, Hz mode adds a **MIDI retrigger** switch |
 | **•** / **3** (right of Rate, in Sync) | Dotted / triplet |
 | **Simple** / **Detailed** / **Maximize** under Auto Curve | Make a curve from the sidechain kick (Maximize: Full Band only) |
@@ -338,7 +354,7 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 ## Known limitations
 
 - **Tested by hand primarily in FL Studio on Windows 10,** and a bit in FL Studio on an Apple Silicon Mac. Intel Macs and other DAWs (such as Ableton, Reaper and Bitwig) have not been tried by hand.
-- **The sidechain doesn't trigger the LFO.** It is only shown and read by Auto Curve. The LFO follows the host tempo, or MIDI in Hz mode (triggering is planned, see below).
+- **The sidechain trigger is basic.** It finds kicks by level (the part below about 150 Hz), so it needs a sidechain with the kick in it, and a threshold that suits it. Very quiet or very slow-attack kicks are found late, and kicks closer together than the hold-off count as one. It doesn't look at MIDI ghost notes yet.
 - **Auto Curve only knows recent audio** (one cycle of the kick, four of your sound for Detailed and Maximize), and Simple only handles one fading hit per cycle. Maximize works in Full Band only.
 - **The hatching is a guide.** The gold overlap doesn't compare frequencies in Full Band or how loud the two are in your mix, and gets patchier with low notes at very short cycles. The red marker looks at the whole signal as mono, at the plugin: it can miss cancellation at one frequency that louder sound covers, or in stereo, and can't see later changes in your mix. Trust your ears.
 - **Structural switches dip the audio** for about 8 ms: tab, Multiband type, band count and slopes.
@@ -347,7 +363,7 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 
 ### Planned
 
-Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [triggering the curve from ghost notes or audio](https://github.com/baggofficial/MUVMNT-LFO/issues/1), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
+Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [triggering the curve from ghost notes](https://github.com/baggofficial/MUVMNT-LFO/issues/1) (audio triggering is built in), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
 
 ## For developers
 
@@ -371,6 +387,7 @@ Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issu
 
 - **Curve:** cubic bezier segments (plus an optional exponential bend for Simple mode), baked into a 2048-entry table on each edit. The audio thread picks it up with a try-lock and never waits.
 - **Timing:** in Sync, the phase comes from the host's song position, so it is sample-accurate and survives jumps. In Hz mode, or with the transport stopped, it runs freely.
+- **Sidechain trigger:** the sidechain is summed to mono, low-passed at 150 Hz (one pole), rectified, and followed by an envelope that rises at once and falls over 20 ms. A hit is the sample where it is above the threshold and has risen to twice its recent low point, so a kick on the tail of the one before still counts. After a hit it waits for the hold-off and for the level to fall below half of that kick's peak. It runs per sample inside the existing gain loop (about a dozen operations a sample), so a hit lands on its exact sample whatever the block size, and there is no look-ahead. A hit restarts each curve's own phase; the curve plays to its end (or to the point before a closing drop) and then holds. Pre-duck delays the audio through a ring buffer (and the dry sound, so bypass stays in time); in Linear phase the trigger listens to the sidechain delayed by the Linear phase latency minus the pre-duck instead.
 - **Crossover:** Linkwitz-Riley filters from cascaded double-precision Butterworth biquads (first-order at 6 dB). With three bands, the low band passes through an allpass copy of the upper split to keep the sum flat.
 - **Linear phase:** one symmetric FIR low-pass per split with the Linkwitz-Riley magnitude (1 / (1 + (f/fc)^n)) and no phase shift, about 4,100 taps (Kaiser window) at 48 kHz. Low = LP1, mid = LP2 − LP1, high = input − LP2, so the bands sum to the input exactly. Runs as uniformly partitioned FFT convolution in 256-sample blocks (both channels in one complex FFT); moving a split designs new filters and crossfades to them over one block.
 - **Dynamic EQ:** one 2nd-order state-variable filter per split. Band gains only change how filter outputs mix with the input, so they can move every sample without destabilising anything. In tests, no gain combination boosts a tone by more than 0.01 dB.
@@ -386,7 +403,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **337 audio checks:** null and silence, both Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **414 audio checks:** null and silence, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain and the sidechain trigger, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
@@ -427,6 +444,8 @@ Source/
   Crossover.h           the Linkwitz-Riley band splitter (no JUCE; unit-testable)
   DynamicEq.h           the zero-latency Dynamic EQ multiband type (no JUCE)
   LinearPhaseCrossover.h the Linear phase multiband type: FIR filters on FFTs (no JUCE)
+  TriggerDetector.h     finds kicks in the sidechain for the trigger (no JUCE)
+  TriggerPanel.h        the Trigger key and its panel: switch, threshold meter, hold-off
   ControlStrip.h        the layout of the knobs, the Rate group and Auto Curve under the graph, shared by both tabs
   Theme.h               the design system: every colour, size and type size (hue only ever means band, kick or level)
   BrandMark.h           the MUVMNT LFO name in the top left (placeholder until the final wordmark)

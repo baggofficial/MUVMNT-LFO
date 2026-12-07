@@ -7,6 +7,7 @@
 #include "Crossover.h"
 #include "DynamicEq.h"
 #include "LinearPhaseCrossover.h"
+#include "TriggerDetector.h"
 #include "KickToCurve.h"
 #include "Headroom.h"
 
@@ -57,6 +58,7 @@ public:
     Envelope getEnvelope(int slot = 0) const;
     int envelopeVersion(int slot) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, slot)].version.load(std::memory_order_acquire); }   // bumps on every change: lets the editor skip copying an unchanged curve
     void setEnvelope(const Envelope& e, int slot = 0);
+    bool hasKickPoint(int slot) const { return slotHasKick[(size_t) juce::jlimit(0, numSlots - 1, slot)].load(std::memory_order_relaxed); }
     // Bezier handles <-> simple bend, applied to every curve (single + the three bands) when the user flips the switch
     void convertCurveMode(bool toBezier);
     // Undo / redo for the curves (message thread only). One entry is a snapshot of all four curves plus the
@@ -101,6 +103,15 @@ public:
     // Same, for the optional sidechain input (e.g. the kick that triggers the pump).
     std::array<std::atomic<float>, waveBins> scMin {}, scMax {};
     std::atomic<bool> sidechainActive { false };
+    // Sidechain trigger, for the editor: the detector's level (linear), and a counter that goes up on every hit
+    std::atomic<float> trigLevel { 0.f };
+    std::atomic<unsigned> trigHits { 0 };
+    std::atomic<bool> trigMonitor { false };
+    // True while the trigger's curve is waiting for the next kick (per curve: 0 = single, 1..3 = bands). The playhead then
+    // stands still instead of being extrapolated forward between audio blocks.
+    std::atomic<bool> uiResting[4] = { false, false, false, false };
+    // Message thread: move each curve's pinned point (see EnvPoint::kick) to where the kick lands on that curve now
+    void syncKickAnchors();   // the Trigger panel is open: keep the level and hit lamp alive while the trigger is off
     // How many sidechain slices have been recorded in a row at the current rate and offset, per curve slot
     // (up to waveBins = one whole cycle): "curve from kick" must not read leftovers from an earlier setting
     std::array<std::atomic<int>, 4> scFresh {};
@@ -301,7 +312,8 @@ private:
     {
         int engine = engineCrossover; bool multiband = false, three = true;
         int slopeLow = 2, slopeHigh = 2;
-        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && engine == o.engine; }
+        int pre = 0;   // the trigger's pre-duck: how many samples the audio is delayed (0 = none; Linear phase has its own delay)
+        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && engine == o.engine && pre == o.pre; }
         bool linear() const { return multiband && engine == engineLinearPhase; }
     };
     static constexpr double fadeMs = 4.0; // length of each half of the dip around a structural switch
@@ -314,11 +326,11 @@ private:
     struct LaneSig
     {
         float division = -1.f, depth = -1.f, offset = 0.f;
-        bool dotted = false, triplet = false, sync = true, useHost = false, link = false, three = true;
+        bool dotted = false, triplet = false, sync = true, useHost = false, link = false, three = true, trig = false;
         bool operator==(const LaneSig& o) const
         {
             return division == o.division && depth == o.depth && offset == o.offset && dotted == o.dotted && triplet == o.triplet
-                   && sync == o.sync && useHost == o.useHost && link == o.link && three == o.three;
+                   && sync == o.sync && useHost == o.useHost && link == o.link && three == o.three && trig == o.trig;
         }
     };
     LaneSig singleSig, laneSig[3];
@@ -340,10 +352,12 @@ private:
         Envelope env;
         mutable juce::SpinLock lock;
         std::array<float, Envelope::tableSize + 1> shared {}, audio {};
+        float sharedEndX = 1.f, audioEndX = 1.f;   // where the sidechain trigger's one-shot stops: the curve's second-to-last point
         std::atomic<int> version { 0 };
         int audioVersion = -1;
     };
     EnvSlot slots[numSlots];
+    std::array<std::atomic<bool>, numSlots> slotHasKick {};
 
     struct BandCtl { std::atomic<float> *mode, *division, *hz, *depth, *smooth, *dotted, *triplet, *offset; };
     BandCtl band[3] {};
@@ -380,10 +394,18 @@ private:
         std::vector<float> data[2];
         int pos = 0;
         void prepare(int length) { for (auto& d : data) d.assign((size_t) juce::jmax(1, length), 0.f); pos = 0; }
-        // writes every channel's sample i and returns, through out, what went in `length` samples ago
-        void push(const float* const* in, int channels, int n, float* const* out);
+        // writes every channel's sample i and returns, through out, what went in `delay` samples ago (default and
+        // longest: the whole length; 0: the input itself). `out` may be `in`.
+        void push(const float* const* in, int channels, int n, float* const* out, int delay = -1);
     };
     DelayLine dryDelay, scDelay;
+    // Pre-duck (sidechain trigger): the audio is delayed so the curve can start before the kick is heard. In Linear phase the
+    // audio is late anyway, so the sidechain the trigger listens to is delayed less instead.
+    DelayLine preDelay, scTrigDelay;
+    juce::AudioBuffer<float> scTrigDelayed;
+    const float* trigSrc[2] = { nullptr, nullptr };   // what the trigger listens to in this piece of the block
+    std::atomic<float>* pTrigPre = nullptr;
+    int preSamples() const;   // the pre-duck as a delay in samples (0 when off); also the length of Linear phase's head start
     juce::AudioBuffer<float> scDelayed;   // this block's sidechain, delayed (sized in prepareToPlay)
     bool liveLinear() const;              // the parameters ask for the Linear phase type (audio or message thread)
     double bandFreePhase[3] = { 0, 0, 0 };
@@ -399,6 +421,19 @@ private:
     std::atomic<float>* pSmooth = nullptr;
     std::atomic<float>* pOffset = nullptr;
     std::atomic<float>* pRetrigger = nullptr;
+
+    // Sidechain trigger: a kick in the sidechain starts the curve, which plays once and then waits (at full level) for the
+    // next one. Off by default. No delay of its own: a hit is found the sample the kick crosses the threshold. In the
+    // Linear phase type the sidechain arrives delayed with the audio, so the curve starts with the delayed kick.
+    std::atomic<float> *pTrig = nullptr, *pTrigThresh = nullptr, *pTrigHold = nullptr;
+    TriggerDetector trigDet;
+    bool trigWasOn = false;
+    double trigPos[4] = { 1.0, 1.0, 1.0, 1.0 };   // how far through its cycle each curve is since the last hit: 0..1, 1 = waiting
+    int trigFast[4] = { 0, 0, 0, 0 };             // samples left of the quick start after a hit (the duck must not be slowed by declick)
+    bool trigBegin(int scChannels);                 // once per piece: is the trigger working now? (also sets its parameters)
+    bool trigSample(const float* const* sc, int scChannels, int i);
+    void trigWatch(const float* const* sc, int scChannels, int n);   // trigger off, panel open: run the detector for its meter only
+
 
     double freePhase = 0.0;
     float smoothedGain = 1.f;

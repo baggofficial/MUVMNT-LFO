@@ -76,6 +76,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
                                                 NormalisableRange<float>(0.f, 1.f, 0.01f), 1.f));
     l.add(std::make_unique<AudioParameterBool>(ParameterID { "bezier", 1 }, "Bezier Handles", true));
     l.add(std::make_unique<AudioParameterBool>(ParameterID { "retrigger", 1 }, "MIDI Retrigger (Hz mode)", false));
+    // Sidechain trigger: a kick in the sidechain starts the curve (off by default)
+    l.add(std::make_unique<AudioParameterBool>(ParameterID { "trigger", 1 }, "Sidechain Trigger", false));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "trigThresh", 1 }, "Trigger Threshold",
+                                                NormalisableRange<float>(-60.f, 0.f, 0.1f), -24.f,
+                                                AudioParameterFloatAttributes().withLabel("dB")));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "trigPre", 1 }, "Trigger Pre-duck",
+                                                NormalisableRange<float>(0.f, 30.f, 0.1f), 0.f,
+                                                AudioParameterFloatAttributes().withLabel("ms")));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "trigHold", 1 }, "Trigger Hold-off",
+                                                NormalisableRange<float>(5.f, 500.f, 1.f, 0.5f), 60.f,
+                                                AudioParameterFloatAttributes().withLabel("ms")));
 
     // ---- Multiband tab ----
     l.add(std::make_unique<AudioParameterBool>(ParameterID { "mb", 1 }, "Multiband", false));
@@ -159,6 +170,10 @@ FreeLfoProcessor::FreeLfoProcessor()
     pSmooth = apvts.getRawParameterValue("smooth");
     pOffset = apvts.getRawParameterValue("offset");
     pRetrigger = apvts.getRawParameterValue("retrigger");
+    pTrig = apvts.getRawParameterValue("trigger");
+    pTrigThresh = apvts.getRawParameterValue("trigThresh");
+    pTrigHold = apvts.getRawParameterValue("trigHold");
+    pTrigPre = apvts.getRawParameterValue("trigPre");
 
     pMb = apvts.getRawParameterValue("mb");
     pBypass = apvts.getRawParameterValue("bypass");
@@ -264,8 +279,14 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (auto& sl : slots) sl.audioVersion = -1;
     crossover.prepare(sampleRate);
     linCrossover.prepare(sampleRate);
+    trigDet.prepare(sampleRate);
+    trigWasOn = false;
+    for (int i = 0; i < 4; ++i) { trigPos[i] = 1.0; trigFast[i] = 0; }
     dryDelay.prepare(linCrossover.latency());
     scDelay.prepare(linCrossover.latency());
+    preDelay.prepare(linCrossover.latency());
+    scTrigDelay.prepare(linCrossover.latency());
+    scTrigDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     scDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     setLatencySamples(wantedLatency());
     dynEq.reset(); scDynEq.reset();
@@ -291,6 +312,13 @@ void FreeLfoProcessor::setEnvelope(const Envelope& e, int slot)
     const juce::SpinLock::ScopedLockType lock(sl.lock);
     sl.env = copy;
     sl.env.bake(sl.shared.data());
+    slotHasKick[(size_t) juce::jlimit(0, numSlots - 1, slot)].store(std::any_of(sl.env.points.begin(), sl.env.points.end(), [](const EnvPoint& q) { return q.kick; }),
+                                                                  std::memory_order_relaxed);
+    // A curve ends at the height it starts at (so a loop has no seam). When its last stretch is a drop (the default pump
+    // falls back to 0 for the next kick), that closing drop belongs to looping: the trigger's one-shot plays up to the
+    // point before it and waits there (full level, for the default pump). A last stretch that rises or stays level plays.
+    const auto& pts = sl.env.points;
+    sl.sharedEndX = pts.size() >= 2 && pts[pts.size() - 2].y > pts.back().y + 1e-4f ? pts[pts.size() - 2].x : 1.f;
     sl.version.fetch_add(1, std::memory_order_release);
 }
 
@@ -491,6 +519,7 @@ void FreeLfoProcessor::syncTable(int slot)
     if (lock.isLocked())
     {
         sl.audio = sl.shared;
+        sl.audioEndX = sl.sharedEndX;
         sl.audioVersion = v;
     }
 }
@@ -515,12 +544,13 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     // The dry sound runs through the same delay as the Linear phase bands, so bypass never moves the sound in time.
     // The line is fed all the time (cheap), so switching to that type never plays stale audio.
-    const bool delayDry = liveLinear() && nch <= 2 && n <= dryScratch.getNumSamples();
+    const int latencyNow = wantedLatency();
+    const bool delayDry = latencyNow > 0 && nch <= 2 && n <= dryScratch.getNumSamples();
     if (nch <= 2 && n <= dryScratch.getNumSamples())
     {
         const float* in[2] = { mainBuf.getReadPointer(0), nch > 1 ? mainBuf.getReadPointer(1) : mainBuf.getReadPointer(0) };
         float* out[2] = { dryScratch.getWritePointer(0), dryScratch.getWritePointer(1) };
-        if (nch > 0) dryDelay.push(in, nch, n, out);
+        if (nch > 0) dryDelay.push(in, nch, n, out, latencyNow);
     }
 
     if (bypassMix >= 1.f && target >= 1.f)
@@ -559,17 +589,20 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     bypassMix = m;
 }
 
-void FreeLfoProcessor::DelayLine::push(const float* const* in, int channels, int n, float* const* out)
+void FreeLfoProcessor::DelayLine::push(const float* const* in, int channels, int n, float* const* out, int delay)
 {
     const int length = (int) data[0].size();
+    if (delay < 0 || delay > length) delay = length;
     int p = pos;
     for (int i = 0; i < n; ++i)
     {
+        int r = p - delay;
+        if (r < 0) r += length;
         for (int ch = 0; ch < channels; ++ch)
         {
             auto& d = data[ch];
             const float x = in[ch][i];
-            out[ch][i] = d[(size_t) p];
+            out[ch][i] = delay == 0 ? x : d[(size_t) r];
             d[(size_t) p] = x;
         }
         if (++p == length) p = 0;
@@ -603,12 +636,77 @@ void FreeLfoProcessor::matchRateForModeSwitch(const juce::String& suffix, bool t
     }
 }
 
+// ---- Sidechain trigger ----
+bool FreeLfoProcessor::trigBegin(int scChannels)
+{
+    const bool on = pTrig != nullptr && pTrig->load() > 0.5f && scChannels > 0;
+    if (on != trigWasOn)
+    {   // switched on or off (or the sidechain came or went): start from rest, the curve waits for the first kick
+        trigDet.reset();
+        for (int i = 0; i < 4; ++i) { trigPos[i] = 1.0; trigFast[i] = 0; }
+        trigWasOn = on;
+    }
+    if (on)
+    {
+        trigDet.setThresholdDb(readParam(pTrigThresh, -24.f));
+        trigDet.setHoldMs(readParam(pTrigHold, 60.f));
+    }
+    return on;
+}
+
+bool FreeLfoProcessor::trigSample(const float* const* sc, int scChannels, int i)
+{
+    float m = 0.f;
+    for (int c = 0; c < scChannels; ++c) m += sc[c][i];
+    if (! trigDet.process(m / (float) scChannels)) return false;
+    trigHits.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+// Message thread. A point pinned to the kick line sits at Pre-duck over the cycle length, on every curve that has one.
+void FreeLfoProcessor::syncKickAnchors()
+{
+    if (pTrig == nullptr || pTrig->load() < 0.5f) return;
+    const double preSeconds = (double) readParam(pTrigPre, 0.f) * 0.001;
+    const bool multiband = pMb->load() > 0.5f;
+    for (int slot = multiband ? 1 : 0; slot < (multiband ? numSlots : 1); ++slot)
+    {
+        if (! hasKickPoint(slot)) continue;
+        const double cycle = slot == 0 ? cycleSeconds.load(std::memory_order_relaxed) : bandCycleSeconds[(size_t) slot - 1].load(std::memory_order_relaxed);
+        if (! (cycle > 1e-4)) continue;
+        const float want = (float) juce::jlimit(0.002, 0.998, preSeconds / cycle);   // never on top of the first or last point
+        Envelope e = getEnvelope(slot);
+        auto it = std::find_if(e.points.begin(), e.points.end(), [](const EnvPoint& q) { return q.kick; });
+        if (it == e.points.end() || std::fabs(it->x - want) < 1e-5f) continue;
+        it->x = want;
+        e.normalize();   // sorts: the point may have passed a neighbour
+        setEnvelope(e, slot);
+    }
+}
+
+void FreeLfoProcessor::trigWatch(const float* const* sc, int scChannels, int n)
+{
+    trigDet.setThresholdDb(readParam(pTrigThresh, -24.f));
+    trigDet.setHoldMs(readParam(pTrigHold, 60.f));
+    for (int i = 0; i < n; ++i) trigSample(sc, scChannels, i);
+    trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
+}
+
 bool FreeLfoProcessor::liveLinear() const
 {
     return pMb != nullptr && pEngine != nullptr && pMb->load() > 0.5f && juce::roundToInt(pEngine->load()) == engineLinearPhase;
 }
 
-int FreeLfoProcessor::wantedLatency() const { return liveLinear() ? linCrossover.latency() : 0; }
+// The pre-duck as samples: only while the trigger is on. Never more than the delay lines hold (Linear phase's latency, about 48 ms).
+int FreeLfoProcessor::preSamples() const
+{
+    if (pTrig == nullptr || pTrigPre == nullptr || pTrig->load() < 0.5f) return 0;
+    const float ms = readParam(pTrigPre, 0.f);
+    return juce::jlimit(0, linCrossover.latency(), juce::roundToInt(ms * 0.001 * getSampleRate()));
+}
+
+// Linear phase already delays everything, so a pre-duck costs nothing there; otherwise the pre-duck is the latency.
+int FreeLfoProcessor::wantedLatency() const { return liveLinear() ? linCrossover.latency() : preSamples(); }
 
 // The input stage's gain: the IN knob, negative when the polarity is reversed
 float FreeLfoProcessor::inputGain() const
@@ -645,14 +743,24 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         for (int c = 0; c < scChannels; ++c) scData[c] = sc.getReadPointer(c);
     }
     sidechainActive.store(scChannels > 0, std::memory_order_relaxed);
-    // the sidechain delayed by the Linear phase latency, fed all the time so it is ready the moment that type starts
-    bool scDelayValid = false;
+    // the sidechain delayed by the Linear phase latency (or by the pre-duck), fed all the time so it is ready the moment
+    // that starts. The displays pair it with the audio, so it is delayed exactly as much as the audio is.
+    const int preReq = preSamples();   // the pre-duck asked for, in samples
+    bool scDelayValid = false, scTrigValid = false;
     if (scChannels > 0 && numSamples <= scDelayed.getNumSamples())
     {
         float* o[2] = { scDelayed.getWritePointer(0), scDelayed.getWritePointer(1) };
-        scDelay.push(scData, scChannels, numSamples, o);
+        scDelay.push(scData, scChannels, numSamples, o, applied.linear() ? -1 : applied.pre);
         scDelayValid = true;
     }
+    // Linear phase with a pre-duck: the trigger listens to the sidechain earlier than the audio by the pre-duck
+    if (scChannels > 0 && preReq > 0 && liveLinear() && numSamples <= scTrigDelayed.getNumSamples())
+    {
+        float* o[2] = { scTrigDelayed.getWritePointer(0), scTrigDelayed.getWritePointer(1) };
+        scTrigDelay.push(scData, scChannels, numSamples, o, linCrossover.latency() - preReq);
+        scTrigValid = true;
+    }
+    if (scChannels > 0 && trigMonitor.load(std::memory_order_relaxed) && pTrig->load() < 0.5f) trigWatch(scData, scChannels, numSamples);
     // slices that are not being recorded right now go stale
     for (int sl = 0; sl < numSlots; ++sl)
         if (scChannels == 0 || ! editorOpen.load(std::memory_order_relaxed) || (sl > 0) != (pMb->load() > 0.5f))
@@ -709,6 +817,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     live.three = pBands->load() > 0.5f;
     live.slopeLow = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeLow, 2.f));
     live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
+    live.pre = live.linear() ? 0 : preReq;
     if (!structureInit) { applied = live; structureInit = true; }
 
     if (host.playing) scopeRun = editorOpen.load(std::memory_order_relaxed) ? (live.multiband ? 1 : 0) : -1;
@@ -743,7 +852,18 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         HostInfo h = host;
         h.ppq = host.ppq + (double) pos * ppqPerSample;
         // the Linear phase bands are late: the sidechain (the kick on the displays) is delayed to match
-        for (int c = 0; c < scChannels; ++c) scAt[c] = (applied.linear() && scDelayValid ? scDelayed.getReadPointer(c) : scData[c]) + pos;
+        for (int c = 0; c < scChannels; ++c)
+        {
+            scAt[c] = ((applied.linear() || applied.pre > 0) && scDelayValid ? scDelayed.getReadPointer(c) : scData[c]) + pos;
+            // what the trigger hears: the sidechain as it is (the audio is delayed by the pre-duck), or in Linear phase delayed a bit less than the audio
+            trigSrc[c] = (applied.linear() ? (scTrigValid ? scTrigDelayed.getReadPointer(c) : scAt[c] - pos) : scData[c]) + pos;
+        }
+        // the pre-duck: the audio goes through the delay (fed whenever it is on or about to be, so it is full when it starts)
+        if (live.pre > 0 || applied.pre > 0)
+        {
+            float* ptr[2] = { view.getWritePointer(0), numChannels > 1 ? view.getWritePointer(1) : view.getWritePointer(0) };
+            preDelay.push(ptr, juce::jmin(2, numChannels), seg, ptr, applied.pre);
+        }
 
         scopeHold = ! host.playing && scopeRun == (applied.multiband ? 1 : 0);
         recordMix = ! scopeHold && scChannels > 0 && editorOpen.load(std::memory_order_relaxed) && seg <= (int) mixBins[0].size();
@@ -875,6 +995,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
                                      const float* const* scData, int scChannels)
 {
     const auto& audioTable = slots[0].audio;
+    const double trigEnd = juce::jlimit(0.0, 1.0, (double) slots[0].audioEndX);   // how far into the curve the trigger's one-shot plays
     const int numSamples = mainBuf.getNumSamples();
     const int numChannels = mainBuf.getNumChannels();
     if (numSamples == 0) return;
@@ -905,13 +1026,16 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
         }
         return -1;
     };
-    int retrigAt = (pRetrigger->load() > 0.5f && !syncMode) ? nextNoteOn(-1) : -1;
+    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain starts the curve (then MIDI retrigger stands aside)
+    int retrigAt = (pRetrigger->load() > 0.5f && !syncMode && !trigOn) ? nextNoteOn(-1) : -1;
     int lastRetrig = -1;
 
     cycleSeconds.store(syncMode ? beats * 60.0 / juce::jmax(1.0, bpm) : 1.0 / juce::jmax(0.001, hz), std::memory_order_relaxed);
     const double freeInc = (syncMode ? (bpm / 60.0) / beats : hz) / sr;
-    const bool useHost = syncMode && h.playing && h.havePpq;
+    const bool useHost = syncMode && h.playing && h.havePpq && !trigOn;
     const double ppqPerSample = bpm / 60.0 / sr;
+    const int trigFastLen = (int) (0.002 * sr);                       // after a hit the duck is quick (0.3 ms), whatever Smooth says
+    const float trigFastCoef = std::exp(-1.f / (0.0003f * (float) sr));
 
     // Declick: something that makes the LFO value jump (new rate, mode, offset, depth, the transport moving, a
     // retrigger) smooths the gain for a few ms, even with Smooth at 0
@@ -919,7 +1043,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
     const int declickLen = (int) (0.016 * sr);
     LaneSig cur;
     cur.division = readParam(pDivision, 5.f); cur.depth = depth; cur.offset = (float) offset;
-    cur.dotted = pDotted->load() > 0.5f; cur.triplet = pTriplet->load() > 0.5f; cur.sync = syncMode; cur.useHost = useHost;
+    cur.dotted = pDotted->load() > 0.5f; cur.triplet = pTriplet->load() > 0.5f; cur.sync = syncMode; cur.useHost = useHost; cur.trig = trigOn;
     const bool snapToCurve = useHost && playJustStarted;
     if (useHost) playJustStarted = false;
     const bool relocated = useHost && expectedPpqValid && std::fabs(ppq - expectedPpq) > 5e-4;
@@ -957,6 +1081,15 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
                 lastRetrig = retrigAt; retrigAt = nextNoteOn(retrigAt);
             }
 
+            // Sidechain trigger: the curve runs once from the kick, then rests at full level until the next one
+            bool resting = false;
+            if (trigOn)
+            {
+                if (trigSample(trigSrc, scChannels, start + i)) { trigPos[0] = 0.0; trigFast[0] = trigFastLen; }
+                resting = trigPos[0] >= trigEnd;
+                p = fract(offset + std::min(trigPos[0], trigEnd));
+            }
+
             const double pos = p * Envelope::tableSize;
             const int ti = (int) pos;
             const float frac = (float) (pos - ti);
@@ -967,13 +1100,21 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             // the extra smoothing eases out over the declick period, so it never ends with a step
             float c = coef;
             if (declickLeft > 0) { c = coef + (declickCoef - coef) * ((float) declickLeft / (float) declickLen); --declickLeft; }
+            if (trigFast[0] > 0) { c = juce::jmin(c, trigFastCoef); --trigFast[0]; }
             smoothedGain = smoothStep(smoothedGain, target, c); // lands exactly: gain 1 stays a perfect null
             gain[i] = smoothedGain;
             bins[i] = juce::jmin(waveBins - 1, (int) (p * waveBins));
             if (recordMix) mixBins[0][(size_t) (start + i)] = (juce::uint16) bins[i];
 
-            p += inc;
-            if (p >= 1.0) p -= std::floor(p);
+            if (trigOn)
+            {
+                if (! resting) trigPos[0] += inc;
+            }
+            else
+            {
+                p += inc;
+                if (p >= 1.0) p -= std::floor(p);
+            }
         }
 
         // pass 2 (editor open only): fold the pre-gain input onto the LFO cycle for display
@@ -1048,6 +1189,8 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             juce::FloatVectorOperations::multiply(mainBuf.getWritePointer(ch) + start, gain, n);
     }
     singleDeclick = declickLeft;
+    if (trigOn) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
+    uiResting[0].store(trigOn && trigPos[0] >= trigEnd, std::memory_order_relaxed);
 
     // free-running phase (fallback when the host isn't playing, and the Hz-mode oscillator)
     {
@@ -1125,11 +1268,16 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const float declickCoef = std::exp(-1.f / (0.003f * (float) sr));
     const int declickLen = (int) (0.016 * sr);
     const bool anyHost = h.playing && h.havePpq;
+    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain starts every band's curve (see processSingle)
+    const int trigFastLen = (int) (0.002 * sr);
+    const float trigFastCoef = std::exp(-1.f / (0.0003f * (float) sr));
+    double trigEnd[3];
+    for (int b = 0; b < 3; ++b) trigEnd[b] = juce::jlimit(0.0, 1.0, (double) slots[b + 1].audioEndX);
     const bool relocated = anyHost && expectedPpqValid && std::fabs(ppq - expectedPpq) > 5e-4;
     const bool snapToCurve = anyHost && playJustStarted;
     if (anyHost) playJustStarted = false;
 
-    struct Lane { double p, inc, freeInc; float depth, coef; bool active; int declick; bool snap; };
+    struct Lane { double p, inc, freeInc, off; float depth, coef; bool active; int declick; bool snap; };
     Lane lane[3];
     for (int b = 0; b < 3; ++b)
     {
@@ -1138,26 +1286,27 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         const double beats = divisionBeats[(size_t) juce::jlimit(0, numDivisions - 1, (int) readParam(rate.division, 5.f))]
                              * rateModifier(rate.dotted->load() > 0.5f, rate.triplet->load() > 0.5f);
         const double hz = readParam(rate.hz, 2.f);
-        const bool useHost = syncMode && anyHost;
+        const bool useHost = syncMode && anyHost && ! trigOn;
 
         auto& L = lane[b];
         L.freeInc = (syncMode ? (bpm / 60.0) / beats : hz) / sr;
         L.inc = useHost ? ppqPerSample / beats : L.freeInc;
         const double off = readParam(band[linkOffset ? rateSource : b].offset, 0.f);   // each band has its own phase offset (unless linked)
+        L.off = off;
         L.p = fract((useHost ? ppq / beats : bandFreePhase[b]) + off);
         L.depth = readParam(band[linkDepth ? rateSource : b].depth, 1.f);
         const float ms = readParam(band[linkSmooth ? rateSource : b].smooth, 0.f);
         L.coef = ms < 0.01f ? 0.f : std::exp(-1.f / (ms * 0.001f * (float) sr));
         L.active = three || b != 1;
         L.declick = laneDeclick[b];
-        L.snap = snapToCurve && syncMode;
+        L.snap = snapToCurve && syncMode && ! trigOn;
         bandCycleSeconds[(size_t) b].store(syncMode ? beats * 60.0 / juce::jmax(1.0, bpm) : 1.0 / juce::jmax(0.001, hz),
                                            std::memory_order_relaxed);
 
         LaneSig cur;
         cur.division = readParam(rate.division, 5.f); cur.depth = L.depth; cur.offset = (float) off;
         cur.dotted = rate.dotted->load() > 0.5f; cur.triplet = rate.triplet->load() > 0.5f;
-        cur.sync = syncMode; cur.useHost = useHost; cur.link = link; cur.three = three;
+        cur.sync = syncMode; cur.useHost = useHost; cur.link = link; cur.three = three; cur.trig = trigOn;
         if (!laneSigValid[b]) laneSigValid[b] = true;
         else if (!(cur == laneSig[b]) || (useHost && relocated)) L.declick = declickLen;
         laneSig[b] = cur;
@@ -1178,6 +1327,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     for (int s = 0; s < n; ++s)
     {
         if (s % glideStep == glideStep - 1) glide();
+        const bool hit = trigOn && trigSample(trigSrc, scChannels, s);
         float g[3] = { 0.f, 0.f, 0.f };
         int bin[3] = { 0, 0, 0 };
         for (int b = 0; b < 3; ++b)
@@ -1185,6 +1335,14 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             auto& L = lane[b];
             if (!L.active) continue;
             const auto& table = slots[b + 1].audio;
+
+            bool resting = false;
+            if (trigOn)
+            {
+                if (hit) { trigPos[b + 1] = 0.0; trigFast[b + 1] = trigFastLen; }
+                resting = trigPos[b + 1] >= trigEnd[b];
+                L.p = fract(L.off + std::min(trigPos[b + 1], trigEnd[b]));
+            }
 
             const double pos = L.p * Envelope::tableSize;
             const int ti = (int) pos;
@@ -1195,6 +1353,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             if (L.snap) { bandSmoothed[b] = target; L.declick = 0; L.snap = false; }
             float c = L.coef;
             if (L.declick > 0) { c = L.coef + (declickCoef - L.coef) * ((float) L.declick / (float) declickLen); --L.declick; }
+            if (trigFast[b + 1] > 0) { c = juce::jmin(c, trigFastCoef); --trigFast[b + 1]; }
             bandSmoothed[b] = smoothStep(bandSmoothed[b], target, c);
 
             // solo / mute changes fade over a few ms instead of cutting
@@ -1203,8 +1362,15 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             bin[b] = juce::jmin(waveBins - 1, (int) (L.p * waveBins));
             if (recordMix) mixBins[(size_t) b][(size_t) s] = (juce::uint16) bin[b];
 
-            L.p += L.inc;
-            if (L.p >= 1.0) L.p -= std::floor(L.p);
+            if (trigOn)
+            {
+                if (! resting) trigPos[b + 1] += L.freeInc;
+            }
+            else
+            {
+                L.p += L.inc;
+                if (L.p >= 1.0) L.p -= std::floor(L.p);
+            }
         }
 
         double avg[3] = { 0.0, 0.0, 0.0 };
@@ -1292,6 +1458,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             }
     }
     if (bad) { crossover.reset(); dynEq.reset(); linCrossover.reset(); }
+    if (trigOn) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
+    for (int b = 0; b < 3; ++b) uiResting[b + 1].store(trigOn && trigPos[b + 1] >= trigEnd[b], std::memory_order_relaxed);
 
     for (int b = 0; b < 3; ++b)
     {

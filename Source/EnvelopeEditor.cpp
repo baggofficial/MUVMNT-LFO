@@ -64,6 +64,46 @@ juce::Point<float> EnvelopeEditor::toScreen(float x, float y) const
     return { b.getX() + x * b.getWidth(), b.getBottom() - y * b.getHeight() };
 }
 
+float EnvelopeEditor::markerX() const
+{
+    if (proc.apvts.getRawParameterValue("trigger")->load() < 0.5f) return -1.f;
+    const double cycle = cycleSecs();
+    if (! (cycle > 1e-4)) return -1.f;
+    const double ms = proc.apvts.getRawParameterValue("trigPre")->load();
+    return (float) juce::jlimit(0.0, 1.0, ms * 0.001 / cycle);
+}
+
+juce::Rectangle<float> EnvelopeEditor::markerTab() const
+{
+    const auto b = plotBounds();
+    const float x = toScreen(juce::jmax(0.f, markerX()), 0.f).x;
+    return { x - 8.f, 0.f, 16.f, b.getY() + 3.f };
+}
+
+bool EnvelopeEditor::onMarkerLine(juce::Point<float> p) const
+{
+    const float mk = markerX();
+    if (mk < 0.f) return false;
+    const auto b = plotBounds();
+    return std::fabs(p.x - toScreen(mk, 0.f).x) <= 5.f && p.y >= b.getY() && p.y <= b.getBottom();
+}
+
+int EnvelopeEditor::kickIndex() const
+{
+    for (int i = 0; i < (int) env.points.size(); ++i) if (env.points[(size_t) i].kick) return i;
+    return -1;
+}
+
+void EnvelopeEditor::setMarkerFrom(float screenX)
+{
+    auto* prm = proc.apvts.getParameter("trigPre");
+    if (prm == nullptr) return;
+    const double cycle = cycleSecs();
+    const double ms = juce::jlimit(0.0, 30.0, std::round(toNorm({ screenX, 0.f }).x * cycle * 10000.0) / 10.0);   // steps of 0.1 ms, like the parameter
+    prm->setValueNotifyingHost(prm->convertTo0to1((float) ms));
+    repaint();
+}
+
 juce::Point<float> EnvelopeEditor::toNorm(juce::Point<float> p) const
 {
     const auto b = plotBounds();
@@ -713,9 +753,10 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
         // top one's shadow falls on the one beneath and both show
         const auto dot = juce::Rectangle<float>(9.f, 9.f).withCentre(p);
         dropShadow(g, p, 9.f);
-        g.setColour(i == selected ? theme::handle : mainColour());
+        const bool pinned = env.points[(size_t) i].kick;   // pinned to the kick line: a yellow ring, like the line itself
+        g.setColour(i == selected || pinned ? theme::handle : mainColour());
         g.fillEllipse(dot);
-        if (i != selected) { g.setColour(theme::bg); g.fillEllipse(dot.reduced(2.f)); }
+        if (i != selected) { g.setColour(theme::bg); g.fillEllipse(dot.reduced(pinned ? 2.6f : 2.f)); }
     }
 
     // Simple mode: one diamond per segment, sitting on the curve
@@ -746,7 +787,7 @@ size_t EnvelopeEditor::computeKey() const
 {
     size_t h = 1469598103u;
     auto mix = [&h](float f) { h = (h ^ (size_t) (juce::roundToInt(f * 10000.f) + 1000003)) * 1099511628211ull; };
-    for (auto& pt : env.points) { mix(pt.x); mix(pt.y); mix(pt.inDx); mix(pt.inDy); mix(pt.outDx); mix(pt.outDy); mix(pt.bend); mix(pt.bendX); }
+    for (auto& pt : env.points) { mix(pt.x); mix(pt.y); mix(pt.inDx); mix(pt.inDy); mix(pt.outDx); mix(pt.outDy); mix(pt.bend); mix(pt.bendX); mix(pt.kick ? 1.f : 0.f); }
     mix(paramValue(0));
     mix(paramValue(1));
     mix(paramValue(2));
@@ -777,7 +818,9 @@ size_t EnvelopeEditor::computeKey() const
 // extrapolate from it for smooth motion between blocks.
 float EnvelopeEditor::predictedPhase() const
 {
-    const double elapsedMs = proc.scopeFrozen.load(std::memory_order_acquire) ? 0.0
+    // waiting for the next kick: the phase is standing still, so there is nothing to extrapolate
+    const bool resting = proc.uiResting[(size_t) slot].load(std::memory_order_relaxed);
+    const double elapsedMs = proc.scopeFrozen.load(std::memory_order_acquire) || resting ? 0.0
                              : juce::jlimit(0.0, 60.0, juce::Time::getMillisecondCounterHiRes()
                                                            - proc.uiPhaseTimeMs.load(std::memory_order_relaxed));
     const double cycle = juce::jmax(1e-3, cycleSecs());
@@ -815,7 +858,10 @@ void EnvelopeEditor::animate()
     // the label: redrawn while it fades, and once more to take it away
     const bool labelMoving = viewLabelDrawn && viewLabelAlpha() < 1.f;
     if (labelMoving && viewLabelAlpha() <= 0.f) { viewLabelDrawn = false; viewLabelAt = -1.0; }
-    if (noteExpired || labelMoving || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
+    const float mk = markerX();
+    const bool markerChanged = mk != lastMarkerShown;
+    lastMarkerShown = mk;
+    if (markerChanged || noteExpired || labelMoving || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
 }
 
 void EnvelopeEditor::paint(juce::Graphics& g)
@@ -851,6 +897,36 @@ void EnvelopeEditor::paint(juce::Graphics& g)
     if (! proc.hideCurve.load()) g.drawImageTransformed(curveImg, unscale); // (still rendered: it works out the gain the waveform uses)
     drawOverEdges(g);
 
+    // Sidechain trigger: where the kick lands. Left of the line is the time before the kick (the pre-duck); the handle on
+    // top drags it.
+    if (const float mk = markerX(); mk >= 0.f)
+    {
+        const auto b = plotBounds();
+        const float x = toScreen(mk, 0.f).x;
+        const float preMs = proc.apvts.getRawParameterValue("trigPre")->load();
+        if (mk > 0.f) { g.setColour(theme::handle.withAlpha(0.07f)); g.fillRect(b.withRight(x)); }
+        g.setColour(theme::handle.withAlpha(0.85f));
+        for (float y = b.getY(); y < b.getBottom(); y += 7.f) g.drawLine(x, y, x, std::min(y + 3.5f, b.getBottom()), 1.f);
+        juce::Path tab;
+        tab.addTriangle(x - 6.f, 1.f, x + 6.f, 1.f, x, b.getY() + 1.f);
+        g.fillPath(tab);
+        g.setFont(fonts::cond(12.f));
+        const juce::String label = preMs < 0.05f ? juce::String("KICK") : "KICK  " + juce::String(preMs, 1) + " ms ahead";
+        const float w = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), label) + 4.f;
+        const bool left = x + 8.f + w > b.getRight();
+        g.drawText(label, juce::Rectangle<float>(w, 14.f).withPosition(left ? x - 8.f - w : x + 8.f, b.getY() + 2.f),
+                   left ? juce::Justification::centredRight : juce::Justification::centredLeft, false);
+        if (preMs >= 0.05f && kickIndex() < 0)   // how to pin a point to the line
+        {
+            g.setFont(fonts::cond(11.f));
+            g.setColour(theme::handle.withAlpha(0.6f));
+            const juce::String hint = "double-click the line to pin a 0% point";
+            const float hw = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), hint) + 4.f;
+            g.drawText(hint, juce::Rectangle<float>(hw, 13.f).withPosition(left ? x - 8.f - hw : x + 8.f, b.getY() + 15.f),
+                       left ? juce::Justification::centredRight : juce::Justification::centredLeft, false);
+        }
+    }
+
     // playhead: just a thin line (nothing else is redrawn per frame)
     if (! proc.hidePlayhead.load(std::memory_order_relaxed))
     {
@@ -875,9 +951,21 @@ void EnvelopeEditor::paint(juce::Graphics& g)
     }
 }
 
+void EnvelopeEditor::mouseMove(const juce::MouseEvent& e)
+{
+    setMouseCursor(markerX() >= 0.f && markerTab().contains(e.position) ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
 void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
+    if (markerX() >= 0.f && ! e.mods.isPopupMenu() && markerTab().contains(e.position))   // the Pre-duck handle
+    {
+        dragMarker = true;
+        if (auto* prm = proc.apvts.getParameter("trigPre")) prm->beginChangeGesture();
+        setMarkerFrom(e.position.x);
+        return;
+    }
     if (proc.hideCurve.load()) // nothing that can't be seen can be edited
     {
         dragKind = 0; dragPoint = -1; dragSeg = -1; haveGestureStart = false;
@@ -932,6 +1020,7 @@ void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
 
 void EnvelopeEditor::mouseDrag(const juce::MouseEvent& e)
 {
+    if (dragMarker) { setMarkerFrom(e.position.x); return; }
     if (proc.hideCurve.load()) return;
     if (dragPoint >= 0)
     {
@@ -950,7 +1039,7 @@ void EnvelopeEditor::mouseDrag(const juce::MouseEvent& e)
         {
             const float lo = env.points[(size_t) dragPoint - 1].x + 0.002f;
             const float hi = env.points[(size_t) dragPoint + 1].x - 0.002f;
-            pt.x = juce::jlimit(lo, hi, n.x);
+            if (! pt.kick) pt.x = juce::jlimit(lo, hi, n.x);   // a pinned point stays on the kick line: only its height moves
         }
         commit();
         repaint();
@@ -1008,10 +1097,26 @@ void EnvelopeEditor::mouseDrag(const juce::MouseEvent& e)
     }
 }
 
-void EnvelopeEditor::mouseUp(const juce::MouseEvent&) { haveGestureStart = false; gestureRecorded = false; dragPoint = -1; dragKind = 0; dragSeg = -1; repaint(); }
+void EnvelopeEditor::mouseUp(const juce::MouseEvent&)
+{
+    if (dragMarker)
+    {
+        dragMarker = false;
+        if (auto* prm = proc.apvts.getParameter("trigPre")) prm->endChangeGesture();
+        repaint();
+        return;
+    }
+    haveGestureStart = false; gestureRecorded = false; dragPoint = -1; dragKind = 0; dragSeg = -1; repaint();
+}
 
 void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
+    if (markerX() >= 0.f && markerTab().contains(e.position))   // double-click the Pre-duck handle: back to none
+    {
+        if (auto* prm = proc.apvts.getParameter("trigPre")) { prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getDefaultValue()); prm->endChangeGesture(); }
+        repaint();
+        return;
+    }
     if (proc.hideCurve.load()) return;
     env = proc.getEnvelope(slot);
     const int hit = hitPoint(e.position);
@@ -1045,6 +1150,62 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
             for (int s : { i - 1, i }) { env.points[(size_t) s].bend = 0.f; env.points[(size_t) s].bendX = 0.5f; }
             if (env.serialize() != before) commit(); // nothing to undo if they were already joined
         }
+        repaint();
+        return;
+    }
+
+    // Adds a point at n (a double-click on empty space, or on the kick line for a point pinned to it). False: nothing added.
+    auto addPointAt = [&](juce::Point<float> n, bool pinned) -> bool {
+        if (n.x <= 0.f || n.x >= 1.f) return false;
+        if (env.points.size() >= Envelope::maxPoints) // full: say so, and leave the curve and the undo history alone
+        {
+            showNote(limitNoteText());
+            return false;
+        }
+        env.points.push_back({ n.x, n.y });
+        env.normalize();
+        controlsHidden = false;
+        for (int i = 0; i < (int) env.points.size(); ++i)
+            if (env.points[(size_t) i].x == n.x && env.points[(size_t) i].y == n.y) selected = i;
+
+        // A new point starts smooth, with its handles spread out to either side along the direction between its
+        // neighbours (as in After Effects), so the point itself can be grabbed instead of two handles stacked on it.
+        if (bezierMode() && selected > 0 && selected < (int) env.points.size() - 1)
+        {
+            auto& q = env.points[(size_t) selected];
+            const auto& prev = env.points[(size_t) selected - 1];
+            const auto& next = env.points[(size_t) selected + 1];
+            const float run = next.x - prev.x;
+            const float slope = run > 1e-4f ? (next.y - prev.y) / run : 0.f;
+
+            auto fit = [&q](float dx, float dy) { // shrink along its own direction if it would leave 0..1
+                float k = 1.f;
+                if (dy > 0.f && q.y + dy > 1.f) k = (1.f - q.y) / dy;
+                if (dy < 0.f && q.y + dy < 0.f) k = (0.f - q.y) / dy;
+                return std::pair<float, float> { dx * k, dy * k };
+            };
+            // a third of the way to each neighbour, but never shorter than ~28 px (unless the neighbour is closer than that),
+            // so the handles stay clearly apart from the point even when it is placed right next to another one
+            const float minDx = 28.f / juce::jmax(1.f, (float) getWidth() - 20.f);
+            const float dr = juce::jmax((next.x - q.x) / 3.f, juce::jmin(next.x - q.x, minDx));
+            const float dl = juce::jmax((q.x - prev.x) / 3.f, juce::jmin(q.x - prev.x, minDx));
+            const auto o = fit(dr, slope * dr), i = fit(-dl, -slope * dl);
+            q.outDx = o.first; q.outDy = o.second;
+            q.inDx = i.first;  q.inDy = i.second;
+        }
+        if (pinned && selected >= 0) env.points[(size_t) selected].kick = true;
+        return true;
+    };
+
+    // Double-click the kick line: pin a point to it at 0%, so the curve is at 0% exactly when the kick lands. It follows
+    // the line from then on (see FreeLfoProcessor::syncKickAnchors).
+    if (hit < 0 && handle.first < 0 && onMarkerLine(e.position))
+    {
+        const float mk = markerX();
+        if (kickIndex() >= 0) { showNote("A point is already pinned to the kick line. Double-click it to remove it."); return; }
+        if (mk < 0.002f || mk > 0.998f) { showNote("Drag the handle on the kick line to the right first: the point is pinned to where the kick lands."); return; }
+        if (! addPointAt({ mk, 0.f }, true)) return;
+        commit();
         repaint();
         return;
     }
@@ -1083,43 +1244,7 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
     {
         auto n = toNorm(e.position);
         if (snapNow(e.mods)) n.x = std::round(n.x * gridX()) / gridX();
-        if (n.x <= 0.f || n.x >= 1.f) return;
-        if (env.points.size() >= Envelope::maxPoints) // full: say so, and leave the curve and the undo history alone
-        {
-            showNote(limitNoteText());
-            return;
-        }
-        env.points.push_back({ n.x, n.y });
-        env.normalize();
-        controlsHidden = false;
-        for (int i = 0; i < (int) env.points.size(); ++i)
-            if (env.points[(size_t) i].x == n.x && env.points[(size_t) i].y == n.y) selected = i;
-
-        // A new point starts smooth, with its handles spread out to either side along the direction between its
-        // neighbours (as in After Effects), so the point itself can be grabbed instead of two handles stacked on it.
-        if (bezierMode() && selected > 0 && selected < (int) env.points.size() - 1)
-        {
-            auto& q = env.points[(size_t) selected];
-            const auto& prev = env.points[(size_t) selected - 1];
-            const auto& next = env.points[(size_t) selected + 1];
-            const float run = next.x - prev.x;
-            const float slope = run > 1e-4f ? (next.y - prev.y) / run : 0.f;
-
-            auto fit = [&q](float dx, float dy) { // shrink along its own direction if it would leave 0..1
-                float k = 1.f;
-                if (dy > 0.f && q.y + dy > 1.f) k = (1.f - q.y) / dy;
-                if (dy < 0.f && q.y + dy < 0.f) k = (0.f - q.y) / dy;
-                return std::pair<float, float> { dx * k, dy * k };
-            };
-            // a third of the way to each neighbour, but never shorter than ~28 px (unless the neighbour is closer than that),
-            // so the handles stay clearly apart from the point even when it is placed right next to another one
-            const float minDx = 28.f / juce::jmax(1.f, (float) getWidth() - 20.f);
-            const float dr = juce::jmax((next.x - q.x) / 3.f, juce::jmin(next.x - q.x, minDx));
-            const float dl = juce::jmax((q.x - prev.x) / 3.f, juce::jmin(q.x - prev.x, minDx));
-            const auto o = fit(dr, slope * dr), i = fit(-dl, -slope * dl);
-            q.outDx = o.first; q.outDy = o.second;
-            q.inDx = i.first;  q.inDy = i.second;
-        }
+        if (! addPointAt(n, false)) return;
     }
     commit();
     repaint();

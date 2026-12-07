@@ -397,6 +397,14 @@ namespace
     };
 }
 
+std::unique_ptr<juce::Component> PresetMenu::openPanel(juce::Component& host, juce::Component& anchor, std::unique_ptr<juce::Component> content,
+                                                       std::function<void()> dismissRequested)
+{
+    auto overlay = std::make_unique<Overlay>(host, anchor, std::move(content));
+    overlay->onDismiss = std::move(dismissRequested);
+    return overlay;
+}
+
 std::unique_ptr<juce::Component> PresetMenu::open(juce::Component& host, juce::Component& anchor, FreeLfoProcessor& proc, int slot,
                                                    std::function<void()> changed, std::function<void()> dismissRequested)
 {

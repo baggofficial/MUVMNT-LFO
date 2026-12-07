@@ -191,6 +191,15 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
         presetPopup = PresetMenu::open(*this, presetBtn, proc, slot, [safe] { if (safe != nullptr) safe->repaint(); },
                                        [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->presetPopup.reset(); }); });
     };
+    addAndMakeVisible(triggerBtn);
+    triggerBtn.setTooltip("Sidechain trigger: a kick in the sidechain starts the curve");
+    triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+    triggerBtn.onClick = [this] {
+        if (triggerPopup != nullptr) { triggerPopup.reset(); return; }
+        juce::Component::SafePointer<FreeLfoEditor> safe(this);
+        triggerPopup = PresetMenu::openPanel(*this, triggerBtn, std::make_unique<TriggerPanel>(proc, laf),
+                                             [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->triggerPopup.reset(); }); });
+    };
     addAndMakeVisible(undoBtn);
     addAndMakeVisible(redoBtn);
     undoBtn.setEnabled(false);
@@ -454,6 +463,8 @@ void FreeLfoEditor::resized()
         button->setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));
     }
     tools.removeFromRight(14);
+    triggerBtn.setBounds(tools.removeFromRight(narrow && mb ? 88 : 96));
+    tools.removeFromRight(together);
     retrigger.setBounds(tools.removeFromRight(toggleWidth("MIDI retrigger")));
 
     clipBtn.setVisible(mb);

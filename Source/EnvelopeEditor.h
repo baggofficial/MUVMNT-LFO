@@ -20,6 +20,7 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override; // Cmd/Ctrl+Z undo, Shift+Cmd/Ctrl+Z or Ctrl+Y redo
 
     bool areControlsHidden() const { return controlsHidden; }
@@ -81,6 +82,17 @@ private:
     size_t computeKey() const;
     float bandVolumeGain() const;
     float predictedPhase() const;
+
+    // Sidechain trigger: where the kick lands on this curve, as a position along the cycle (0..1), or -1 while the trigger is
+    // off. It is the Pre-duck time (ms) over the cycle's length: everything left of it is the dip before the kick. Dragging
+    // the handle at the top of its line sets Pre-duck.
+    float markerX() const;
+    juce::Rectangle<float> markerTab() const;   // the handle's grab area, in the strip above the graph
+    void setMarkerFrom(float screenX);
+    bool onMarkerLine(juce::Point<float> p) const;   // within a few pixels of the dashed line (double-click: pin a point to it)
+    int kickIndex() const;                           // the point pinned to the kick line in the curve on screen, or -1
+    bool dragMarker = false;
+    float lastMarkerShown = -2.f;
 
     juce::Point<float> toScreen(float x, float y) const;
     juce::Point<float> toNorm(juce::Point<float> p) const;

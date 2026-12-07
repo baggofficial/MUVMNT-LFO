@@ -22,6 +22,10 @@ struct EnvPoint
     // sharper than anything the Bezier handles reach. -1..1; > 0 = fast start, < 0 = slow start.
     float bend = 0.f;
     float bendX = 0.5f;             // where the single bend handle sits along that segment (0..1)
+
+    // Sidechain trigger: this point is pinned to the kick line, so it follows the kick when Pre-duck or the cycle length
+    // changes. At most one per curve. Saved only when set (so curves without one read and write exactly as before).
+    bool kick = false;
 };
 
 class Envelope
@@ -459,7 +463,7 @@ public:
         std::ostringstream s;
         s.precision(9); // enough digits for floats to survive a save / load exactly
         for (auto& p : points)
-            s << p.x << ',' << p.y << ',' << p.inDx << ',' << p.inDy << ',' << p.outDx << ',' << p.outDy << ',' << p.bend << ',' << p.bendX << ';';
+            s << p.x << ',' << p.y << ',' << p.inDx << ',' << p.inDy << ',' << p.outDx << ',' << p.outDy << ',' << p.bend << ',' << p.bendX << (p.kick ? ",1" : "") << ';';
         return s.str();
     }
 
@@ -474,7 +478,9 @@ public:
         while (std::getline(s, item, ';'))
         {
             EnvPoint p;
-            int n = std::sscanf(item.c_str(), "%f,%f,%f,%f,%f,%f,%f,%f", &p.x, &p.y, &p.inDx, &p.inDy, &p.outDx, &p.outDy, &p.bend, &p.bendX);
+            int pinned = 0;
+            int n = std::sscanf(item.c_str(), "%f,%f,%f,%f,%f,%f,%f,%f,%d", &p.x, &p.y, &p.inDx, &p.inDy, &p.outDx, &p.outDy, &p.bend, &p.bendX, &pinned);
+            p.kick = n >= 9 && pinned != 0;
             if (n >= 2)
             {
                 if (n < 6) p.inDx = p.inDy = p.outDx = p.outDy = 0.f;

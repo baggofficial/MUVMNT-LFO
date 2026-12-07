@@ -109,6 +109,13 @@ namespace presets
         add("Duck shapes", "Late rise", make({ { 0.00f, 1.f }, { 0.03f, 0.f },
                                                { 0.55f, 0.f, 0.f, 0.f, 0.20f, 0.f },
                                                { 1.00f, 1.f, -0.20f, 0.f, 0.f, 0.f } }));
+        // For the sidechain trigger's Pre-duck: starts at full level, dips to 0 within 3% of the cycle (10 ms at 1/4 and 130 bpm
+        // is about 2%), holds there for the kick, then swells back. Set Pre-duck so the dip bottoms out as the kick arrives.
+        add("Duck shapes", "Pre-duck pump", make({ { 0.00f, 1.f, 0.f, 0.f, 0.012f, 0.f },
+                                                   { 0.03f, 0.f, -0.012f, 0.f, 0.f, 0.f },
+                                                   { 0.08f, 0.f, 0.f, 0.f, 0.12f, 0.f },
+                                                   { 0.40f, 1.f, -0.14f, 0.f, 0.f, 0.f },
+                                                   { 1.00f, 1.f } }));
         add("Duck shapes", "Dip & snap", make({ { 0.00f, 1.f, 0.f, 0.f, 0.15f, 0.f },
                                                 { 0.40f, 0.f, -0.15f, 0.f, 0.f, 0.f },
                                                 { 0.97f, 0.f }, { 1.00f, 1.f } }));

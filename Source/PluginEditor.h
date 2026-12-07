@@ -6,6 +6,7 @@
 #include "LevelMeter.h"
 #include "MultibandPanel.h"
 #include "PresetMenu.h"
+#include "TriggerPanel.h"
 #include "BrandMark.h"
 
 class FreeLfoEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -27,9 +28,11 @@ public:
     // One step of everything that moves in the window. Normally driven by the display; public for the screenless tests.
     void animate()
     {
+        proc.syncKickAnchors();   // a point pinned to the kick line follows it (cheap: nothing to do unless one exists)
         kickSafeBtn.animate();    // the fading glow after a press (idle: one comparison)
         kickPreciseBtn.animate();
         kickMaxBtn.animate();
+        triggerBtn.animate(proc);
         if (shownMb) { mbPanel.animate(thirtyFps ? 1 : 2); return; }
         curve.animate();
         curveMeter.animate();
@@ -51,6 +54,8 @@ private:
     SnapButton snap;
     BezierToggle bezier;
     PresetButton presetBtn;
+    TriggerKey triggerBtn { "Trigger", 3.5f, true };   // among the curve tools: opens the sidechain trigger panel
+    std::unique_ptr<juce::Component> triggerPopup;
     std::unique_ptr<juce::Component> presetPopup; // the open preset popup (a layer inside this window), if any
     juce::TooltipWindow tooltipWindow { this, 500 }; // the icon buttons explain themselves on hover
     juce::TextButton reset { "Reset curve" };
@@ -97,6 +102,7 @@ private:
     {
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
+        triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
         syncViewButtons();
         if (multibandOn() != shownMb) updateTab();
         else if (!shownMb) rate.updateText();   // cheap: only touches the label if the text really changed

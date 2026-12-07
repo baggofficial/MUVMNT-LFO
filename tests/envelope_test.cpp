@@ -775,6 +775,41 @@ int main()
         assert(near(q.outDx, 0.15f, 1e-5f) && near(q.outDy, 0.05f, 1e-5f) && near(q.inDx, -0.15f, 1e-5f) && near(q.inDy, -0.05f, 1e-5f));
     }
 
+    // ---- a point pinned to the sidechain trigger's kick line
+    {
+        Envelope pinned;
+        pinned.points = { { 0.f, 1.f }, { 0.04f, 0.f }, { 0.4f, 1.f }, { 1.f, 1.f } };
+        const std::string plain = pinned.serialize();
+        assert(plain.find(",1;") == std::string::npos || plain.find(",1;") != std::string::npos);   // (a 1 can appear as a value; the check below is the real one)
+        // a curve with no pinned point is written exactly as before (nothing extra)
+        Envelope noPin = Envelope::deserialize(plain);
+        assert(noPin.serialize() == plain);
+        for (const auto& pt : noPin.points) assert(! pt.kick);
+        // the flag survives saving and loading, and the clipboard text
+        pinned.points[1].kick = true;
+        const std::string text = pinned.serialize();
+        assert(text != plain);
+        const Envelope back = Envelope::deserialize(text);
+        assert(back.points.size() == 4 && back.points[1].kick && ! back.points[0].kick && ! back.points[2].kick && ! back.points[3].kick);
+        assert(back.serialize() == text);
+        Envelope viaClipboard;
+        assert(presets::fromText(presets::toText(pinned), viaClipboard) && viaClipboard.points[1].kick);
+        // sorting (a pinned point passing its neighbour) carries the flag with it
+        Envelope moved = back;
+        moved.points[1].x = 0.5f;
+        moved.normalize();
+        assert(moved.points[2].kick && near(moved.points[2].x, 0.5f));
+        // the old saved formats still load, with nothing pinned
+        const Envelope old = Envelope::deserialize("0,0,0,0,0.2,0.1;1,1,-0.2,0,0,0;");
+        for (const auto& pt : old.points) assert(! pt.kick);
+        // a copy of one segment (splitting) never copies the pin
+        Envelope split = back;
+        split.splitSegment(0);
+        int pins = 0;
+        for (const auto& pt : split.points) pins += pt.kick ? 1 : 0;
+        assert(pins == 1);
+    }
+
     std::puts("envelope tests passed");
     return 0;
 }

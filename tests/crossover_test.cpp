@@ -1,6 +1,7 @@
 // Build & run:  clang++ -std=c++17 tests/crossover_test.cpp -o /tmp/xotest && /tmp/xotest
 #include "../Source/Crossover.h"
 #include "../Source/LinearPhaseCrossover.h"
+#include "../Source/TriggerDetector.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -148,6 +149,57 @@ int main()
                 low[(size_t) i] = o[0][0];
             }
             assert(std::fabs(amplitudeOf(low, N / 2) - LinearPhaseCrossover::lowMagnitude(f, 1000.0, Slope::dB24)) < 0.01);
+        }
+    }
+
+    // ---- sidechain trigger detector ----
+    {
+        auto kick = [](std::vector<double>& x, size_t s0, double rate, double tau) {
+            double ph = 0.0;
+            for (size_t i = 0; i < (size_t) (0.5 * rate) && s0 + i < x.size(); ++i)
+            {
+                const double t = (double) i / rate;
+                ph += 2.0 * M_PI * (50.0 + 250.0 * std::exp(-t / 0.018)) / rate;
+                x[s0 + i] += 0.9 * std::sin(ph) * std::exp(-t / tau) * (t < 0.0005 ? t / 0.0005 : 1.0);
+            }
+        };
+        for (double rate : { 44100.0, 48000.0, 96000.0 })
+        {
+            auto run = [&](const std::vector<double>& x, std::vector<size_t>& hits, double thrDb = -24.0, double holdMs = 60.0) {
+                TriggerDetector d; d.prepare(rate); d.setThresholdDb(thrDb); d.setHoldMs(holdMs);
+                hits.clear();
+                for (size_t i = 0; i < x.size(); ++i) if (d.process(x[i])) hits.push_back(i);
+            };
+            std::vector<size_t> hits;
+            // four on the floor: every kick found, within 1 ms of its start
+            std::vector<double> x((size_t) (rate * 3.5), 0.0);
+            std::vector<size_t> starts;
+            for (int k = 0; k < 8; ++k) { starts.push_back((size_t) (rate * (0.1 + 0.4 * k))); kick(x, starts.back(), rate, 0.12); }
+            run(x, hits);
+            assert(hits.size() == 8);
+            for (size_t k = 0; k < 8; ++k) assert(hits[k] >= starts[k] && hits[k] - starts[k] < (size_t) (0.001 * rate));
+            // a roll: eight kicks 100 ms apart, each on the tail of the last
+            std::fill(x.begin(), x.end(), 0.0); starts.clear();
+            for (int k = 0; k < 8; ++k) { starts.push_back((size_t) (rate * (0.1 + 0.1 * k))); kick(x, starts.back(), rate, 0.12); }
+            run(x, hits);
+            assert(hits.size() == 8);
+            // one long low kick is one hit, whatever its ripple (35 Hz, long tail)
+            std::fill(x.begin(), x.end(), 0.0);
+            for (size_t i = 0; i < x.size(); ++i) { const double t = (double) i / rate; x[i] = t > 0.1 ? 0.8 * std::sin(2.0 * M_PI * 35.0 * (t - 0.1)) * std::exp(-(t - 0.1) / 0.3) : 0.0; }
+            run(x, hits);
+            assert(hits.size() == 1);
+            // highs never count, quiet kicks below the threshold never count
+            for (size_t i = 0; i < x.size(); ++i) x[i] = 0.9 * std::sin(2.0 * M_PI * 8000.0 * (double) i / rate);
+            run(x, hits);
+            assert(hits.empty());
+            std::fill(x.begin(), x.end(), 0.0); kick(x, (size_t) (rate * 0.2), rate, 0.12);
+            for (double& v : x) v *= 0.05;   // -26 dB
+            run(x, hits, -6.0);
+            assert(hits.empty());
+            // garbage in: no hits, no crash, and it recovers
+            TriggerDetector d; d.prepare(rate); d.setThresholdDb(-24.0);
+            for (int i = 0; i < 1000; ++i) assert(! d.process(i % 2 ? NAN : INFINITY));
+            assert(std::isfinite(d.level()));
         }
     }
 
