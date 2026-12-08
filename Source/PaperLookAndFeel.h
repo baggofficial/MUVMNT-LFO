@@ -37,57 +37,52 @@ namespace panelparts
     }
 }
 
-// A knob as on equipment: a wide skirt with a raised cap on it, and one engraved index line across both. The line is
-// yellow while the knob is being turned (yellow means "being edited").
+// The knob: a ring. A quiet track shows the whole range, a value arc fills it up to the setting, and a dot sits on the arc's
+// end. Nothing else is drawn on it; the exact value is the readout under the knob. A knob that moves in steps (Rate in
+// Sync) is a ring of separate segments instead, one per step, and the lit ones run up to the current step. `origin` is
+// where the arc starts (the start of the range, or the middle for a knob that goes both ways).
+// The arc is the band's colour on a band knob, otherwise the handle yellow (as on the curve handles), and the lit colour while it is being turned.
 namespace PaperLookAndFeelKnob
 {
-    // A physical knob: a shadow on the panel, a knurled black skirt lit from above, and a turned-metal cap with its
-    // own highlight. The index runs as a white line across the skirt and a dark groove across the cap.
-    inline void drawSkirtedKnob(juce::Graphics& g, juce::Point<float> c, float radius, float angle, juce::Colour index, bool hover, bool dragging)
+    inline void drawRing(juce::Graphics& g, juce::Point<float> c, float radius, float startAngle, float endAngle, float pos, float origin,
+                         int steps, juce::Colour ink, bool hover, bool dragging, bool lead)
     {
-        using juce::Colour;
-        const auto skirt = juce::Rectangle<float>(radius * 2.f, radius * 2.f).withCentre(c);
-        // shadow
-        g.setColour(juce::Colours::black.withAlpha(theme::dark ? 0.45f : 0.28f));
-        g.fillEllipse(skirt.translated(0.f, 1.5f).expanded(0.75f));
-        // skirt, lit from above
-        g.setGradientFill(juce::ColourGradient(Colour(hover ? 0xff57524b : 0xff4b4741), c.x, skirt.getY(),
-                                               Colour(0xff171513), c.x, skirt.getBottom(), false));
-        g.fillEllipse(skirt);
-        // knurling round the edge
-        const int ridges = radius > 14.f ? 40 : 28;
-        for (int i = 0; i < ridges; ++i)
+        const float width = (lead ? 3.f : 2.5f) + (hover || dragging ? 0.5f : 0.f);
+        const float ro = radius - width * 0.5f - 0.5f;
+        const float angle = startAngle + pos * (endAngle - startAngle);
+        const auto stroke = juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        const auto track = hover || dragging ? theme::dialTrack.brighter(theme::dark ? 0.35f : -0.15f) : theme::dialTrack;
+        const auto value = dragging ? theme::lit : ink;
+        auto arc = [&](float a0, float a1) {
+            juce::Path path;
+            path.addCentredArc(c.x, c.y, ro, ro, 0.f, a0, a1, true);
+            return path;
+        };
+        if (steps >= 2)
         {
-            const float a = juce::MathConstants<float>::twoPi * (float) i / (float) ridges;
-            const juce::Point<float> d(std::sin(a), -std::cos(a));
-            const float light = 0.5f - 0.5f * d.y;   // brighter at the top
-            g.setColour(Colour(0xff000000).withAlpha(0.35f + 0.25f * (1.f - light)));
-            g.drawLine({ c + d * (radius - 2.6f), c + d * (radius - 0.4f) }, 1.f);
+            const float gap = (width + 1.5f) / ro;
+            const float seg = ((endAngle - startAngle) - gap * (float) (steps - 1)) / (float) steps;
+            const int current = juce::jlimit(0, steps - 1, juce::roundToInt(pos * (float) (steps - 1)));
+            for (int i = 0; i < steps; ++i)
+            {
+                const float a0 = startAngle + (float) i * (seg + gap);
+                g.setColour(i <= current ? value : track);
+                g.strokePath(arc(a0 + width * 0.5f / ro, a0 + seg - width * 0.5f / ro), stroke);
+            }
+            return;
         }
-        g.setColour(Colour(0xff0d0c0b));
-        g.drawEllipse(skirt.reduced(0.25f), 0.75f);
-        // the white index line on the skirt
+        g.setColour(track);
+        g.strokePath(arc(startAngle, endAngle), stroke);
+        const float from = startAngle + origin * (endAngle - startAngle);
+        if (std::abs(angle - from) > 0.002f)
+        {
+            g.setColour(value);
+            g.strokePath(arc(juce::jmin(from, angle), juce::jmax(from, angle)), stroke);
+        }
         const juce::Point<float> d(std::sin(angle), -std::cos(angle));
-        const float capR = radius * 0.62f;
-        g.setColour(dragging ? theme::lit : index);
-        g.drawLine({ c + d * (capR + 0.5f), c + d * (radius - 0.8f) }, radius > 14.f ? 2.f : 1.6f);
-        // the metal cap
-        const auto cap = juce::Rectangle<float>(capR * 2.f, capR * 2.f).withCentre(c);
-        g.setColour(Colour(0xff0f0e0d).withAlpha(0.8f));
-        g.fillEllipse(cap.expanded(1.f).translated(0.f, 0.75f));
-        juce::ColourGradient metal(Colour(0xffeceae5), cap.getX(), cap.getY(), Colour(0xff7d7a74), cap.getRight(), cap.getBottom(), false);
-        metal.addColour(0.55, Colour(0xffb9b6b0));
-        g.setGradientFill(metal);
-        g.fillEllipse(cap);
-        juce::ColourGradient shine(juce::Colours::white.withAlpha(0.55f), c.x - capR * 0.35f, c.y - capR * 0.4f,
-                                   juce::Colours::white.withAlpha(0.f), c.x - capR * 0.35f + capR * 0.8f, c.y - capR * 0.4f, true);
-        g.setGradientFill(shine);
-        g.fillEllipse(cap);
-        g.setColour(Colour(0xff3a3834));
-        g.drawEllipse(cap.reduced(0.25f), 0.8f);
-        // the groove on the cap
-        g.setColour(Colour(0xff1a1816));
-        g.drawLine({ c + d * (capR * 0.15f), c + d * (capR - 1.2f) }, radius > 14.f ? 1.8f : 1.4f);
+        const float dot = (lead ? 4.2f : 3.6f) + (hover || dragging ? 0.4f : 0.f);
+        g.setColour(value);
+        g.fillEllipse(juce::Rectangle<float>(dot * 2.f, dot * 2.f).withCentre(c + d * ro));
     }
 }
 
@@ -847,19 +842,11 @@ public:
         auto b = getLocalBounds().toFloat();
         const auto readout = b.removeFromBottom(11.f);   // the value in dB, under the knob
         const auto c = b.getCentre();
-        const float r = juce::jmin(b.getWidth(), b.getHeight()) * 0.5f - 1.5f;
+        const float r = juce::jmin(b.getWidth(), b.getHeight()) * 0.5f - 1.f;
         const float sweep = juce::MathConstants<float>::pi * 0.75f;   // 135 degrees to each side of straight up
-        const float angle = (float) (valueToProportionOfLength(getValue()) * 2.0 - 1.0) * sweep;
         const bool hot = isMouseOverOrDragging();
-
-        g.setColour(theme::muted);
-        for (const float a : { -sweep, 0.f, sweep })
-        {
-            const juce::Point<float> d(std::sin(a), -std::cos(a));
-            g.drawLine({ c + d * (r - 1.5f), c + d * (r + 1.f) }, 1.f);
-        }
-        const float face = r - 2.5f;
-        PaperLookAndFeelKnob::drawSkirtedKnob(g, c, face, angle, juce::Colour(0xfff4f1ea), hot, isMouseButtonDown());
+        // 0 dB points straight up: the arc grows from there, to either side
+        PaperLookAndFeelKnob::drawRing(g, c, r, -sweep, sweep, (float) valueToProportionOfLength(getValue()), 0.5f, 0, theme::handle, hot, isMouseButtonDown(), false);
 
         const double v = getValue();
         const juce::String text = std::abs(v) < 0.05 ? juce::String("0.0") : (v > 0.0 ? "+" : "") + juce::String(v, 1);
@@ -1059,48 +1046,24 @@ public:
     static juce::Colour knobTint(const juce::Slider& knob)
     {
         const int band = knob.getProperties().getWithDefault("band", -1);
-        return band >= 0 ? theme::bandColour(band) : theme::accent;
+        return band >= 0 ? theme::bandColour(band) : theme::handle;
     }
 
-    // The body of a knob: a flat disc with a machined rim that answers to the mouse
-
-
-    // A printed scale around a flat knob with a pointer, like a knob on a hardware panel. The scale's ticks are printed in
-    // the label colour; on a knob that edits one band, the ticks up to the value are printed in that band's colour.
-    // The lead knobs (Rate, Depth) get more ticks and a heavier pointer.
+    // A ring with a dot at the value (see PaperLookAndFeelKnob::drawRing). The lead knobs (Rate, Depth) are a little heavier.
+    // A knob that moves in steps (Rate in Sync: one per note value) is a ring of segments, one per step.
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
                           float startAngle, float endAngle, juce::Slider& slider) override
     {
         const auto area = juce::Rectangle<float>((float) x, (float) y, (float) w, (float) h);
         const float room = juce::jmin(area.getWidth(), area.getHeight()) - 2.f;
         const float diameter = juce::jmin(room, (float) slider.getProperties().getWithDefault("dial", room));
-        const float r = diameter * 0.5f;
-        const auto c = area.getCentre();
-        const float angle = startAngle + pos * (endAngle - startAngle);
         const int band = slider.getProperties().getWithDefault("band", -1);
-        const bool dragging = slider.isMouseButtonDown(), hover = slider.isMouseOverOrDragging();
-
-        // a printed scale of 11 ticks (the ends and the middle longer); the exact value is the readout under the knob,
-        // so the scale carries no numbers of its own. On a band knob the ticks up to the value are in the band's colour.
-        // A knob that moves in steps (Rate in Sync: one per note value) gets one tick per step instead, at the step's
-        // own position, so the pointer always rests on a tick.
-        const float tickOuter = r - 1.f, tickInner = tickOuter - 3.f;
         const double interval = slider.getInterval(), span = slider.getMaximum() - slider.getMinimum();
         const int stepCount = interval > 0.0 ? juce::roundToInt(span / interval) : 0;
-        const bool stepped = stepCount >= 2 && stepCount <= 32;
-        const int last = stepped ? stepCount : 10;
-        for (int i = 0; i <= last; ++i)
-        {
-            const float t = stepped ? (float) slider.valueToProportionOfLength(slider.getMinimum() + i * interval) : (float) i / 10.f;
-            const float a = startAngle + t * (endAngle - startAngle);
-            const juce::Point<float> d(std::sin(a), -std::cos(a));
-            const bool major = stepped ? (i == 0 || i == last) : i % 5 == 0;
-            const bool passed = band >= 0 && a <= angle + 0.001f;
-            g.setColour(passed ? theme::bandColour(band) : major ? theme::sub : theme::muted);
-            g.drawLine({ c + d * (major ? tickInner - 1.f : tickInner), c + d * tickOuter }, major ? 1.3f : 1.f);
-        }
-        const auto index = band >= 0 ? theme::bandColour(band).brighter(0.15f) : juce::Colour(0xfff4f1ea);
-        PaperLookAndFeelKnob::drawSkirtedKnob(g, c, tickInner - 1.5f, angle, index, hover, dragging);
+        const int segments = stepCount >= 2 && stepCount <= 32 ? stepCount + 1 : 0;
+        PaperLookAndFeelKnob::drawRing(g, area.getCentre(), diameter * 0.5f, startAngle, endAngle, pos, 0.f, segments,
+                                       band >= 0 ? theme::bandColour(band) : theme::handle, slider.isMouseOverOrDragging(), slider.isMouseButtonDown(),
+                                       diameter >= 50.f);
     }
 
     void drawToggleButton(juce::Graphics& g, juce::ToggleButton& bt, bool, bool) override
