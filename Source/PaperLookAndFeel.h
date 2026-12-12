@@ -48,7 +48,8 @@ namespace PaperLookAndFeelKnob
                          int steps, juce::Colour ink, bool hover, bool dragging, bool lead)
     {
         const float width = (lead ? 3.f : 2.5f) + (hover || dragging ? 0.5f : 0.f);
-        const float ro = radius - width * 0.5f - 0.5f;
+        const float dot = (lead ? 4.2f : radius < 16.f ? 3.f : 3.6f) + (hover || dragging ? 0.4f : 0.f);
+        const float ro = radius - juce::jmax(width * 0.5f, dot) - 0.5f;   // the dot is wider than the arc: keep it inside the bounds
         const float angle = startAngle + pos * (endAngle - startAngle);
         const auto stroke = juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
         const auto track = hover || dragging ? theme::dialTrack.brighter(theme::dark ? 0.35f : -0.15f) : theme::dialTrack;
@@ -80,7 +81,6 @@ namespace PaperLookAndFeelKnob
             g.strokePath(arc(juce::jmin(from, angle), juce::jmax(from, angle)), stroke);
         }
         const juce::Point<float> d(std::sin(angle), -std::cos(angle));
-        const float dot = (lead ? 4.2f : 3.6f) + (hover || dragging ? 0.4f : 0.f);
         g.setColour(value);
         g.fillEllipse(juce::Rectangle<float>(dot * 2.f, dot * 2.f).withCentre(c + d * ro));
     }
