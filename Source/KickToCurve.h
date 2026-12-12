@@ -592,4 +592,34 @@ namespace kickfit
         res.status = Status::ok;
         return res;
     }
+
+    // For the sidechain trigger. There every kick restarts the curve and the sound keeps playing after it, so the curve should begin and
+    // end at full level (the two ends share one height), with its way down to 0% finishing on the kick line (markerX = Pre-duck over
+    // the cycle). A fitted curve normally starts ducked and ends with a closing drop, which is right for a loop locked to the song but
+    // not here. The way down is a straight ramp from the start to the kick line, and the point at 0% there is pinned to it (it follows
+    // the line when Pre-duck or the Rate change). Without a Pre-duck (the line at the very start) the ramp is a few ms long and nothing
+    // is pinned: there is no room to pin a point on the first one.
+    inline void forTrigger(Envelope& e, float markerX)
+    {
+        if (e.points.size() < 2) return;
+        const bool pin = markerX >= 0.002f && markerX <= 0.998f;
+        const float down = pin ? markerX : 0.004f;
+        std::vector<EnvPoint> out;
+        EnvPoint start; start.x = 0.f; start.y = 1.f;
+        EnvPoint low; low.x = down; low.y = 0.f; low.kick = pin;
+        if (down > 0.01f) { start.outDx = low.inDx = 0.f; start.outDx = 0.4f * down; low.inDx = -0.4f * down; }   // an S, not a straight ramp: eases out of full level and into 0%
+        out.push_back(start);
+        out.push_back(low);
+        for (size_t i = 1; i + 1 < e.points.size(); ++i)   // everything between the old ends, except what the new ramp replaces
+        {
+            EnvPoint p = e.points[i];
+            p.kick = false;
+            if (p.x <= down + 0.003f) continue;
+            out.push_back(p);
+        }
+        EnvPoint end; end.x = 1.f; end.y = 1.f;
+        out.push_back(end);
+        e.points = std::move(out);
+        e.normalize();
+    }
 }

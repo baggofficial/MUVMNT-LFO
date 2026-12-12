@@ -651,21 +651,20 @@ static bool headerRegression()
         for (const auto size : { juce::Point<int> { 880, 500 }, juce::Point<int> { 960, 610 }, juce::Point<int> { 2000, 1300 } })
         {
             ed.setSize(size.x, size.y);
-            BrandMark* brand = nullptr;
             juce::Component *theme = nullptr, *preset = nullptr, *bypass = nullptr, *reset = nullptr, *grid = nullptr;
             std::vector<juce::Component*> bars;
             for (auto* child : ed.getChildren())
             {
                 if (!child->isVisible() || child->getBottom() > theme::size::top + theme::size::brandBar + theme::size::barGap + theme::size::toolBar) continue;
                 bars.push_back(child);
-                if (auto* mark = dynamic_cast<BrandMark*>(child)) brand = mark;
+                
                 if (dynamic_cast<ThemeToggle*>(child)) theme = child;
                 if (dynamic_cast<PresetButton*>(child)) preset = child;
                 if (dynamic_cast<BypassButton*>(child)) bypass = child;
                 if (auto* t = dynamic_cast<juce::TextButton*>(child)) if (t->getButtonText() == "Reset curve") reset = child;
                 if (auto* slider = dynamic_cast<juce::Slider*>(child)) if (slider->isBar()) grid = child;
             }
-            if (!(brand && theme && preset && bypass && reset && grid)) { found = false; continue; }
+            if (!(theme && preset && bypass && reset && grid)) { found = false; continue; }
             for (size_t i = 0; i < bars.size(); ++i)
             {
                 allClear = allClear && ed.getLocalBounds().contains(bars[i]->getBounds());
@@ -673,12 +672,12 @@ static bool headerRegression()
                     if (bars[i]->getBounds().intersects(bars[j]->getBounds())) allClear = false;
             }
             const int topBarBottom = theme::size::top + theme::size::brandBar;
-            ordered = ordered && brand->getBottom() <= topBarBottom && theme->getBottom() <= topBarBottom && bypass->getBottom() <= topBarBottom
+            ordered = ordered && theme->getBottom() <= topBarBottom && bypass->getBottom() <= topBarBottom
                       && preset->getY() >= topBarBottom && reset->getY() >= topBarBottom && grid->getY() >= topBarBottom // the LFO's own bar
-                      && brand->getRight() < theme->getX() && theme->getRight() < bypass->getX()
+                      && theme->getRight() < bypass->getX()
                       && grid->getRight() < preset->getX() && preset->getRight() < reset->getX() && reset->getX() - preset->getRight() <= 8; // presets beside Reset
         }
-        check(found, juce::String(c.name) + ": brand, presets, theme, bypass, Reset and grid are there");
+        check(found, juce::String(c.name) + ": presets, theme, bypass, Reset and grid are there");
         check(allClear, juce::String(c.name) + ": nothing in either bar overlaps, at three window sizes");
         check(ordered, juce::String(c.name) + ": global controls on top, presets beside Reset in the bar below");
     }
@@ -746,7 +745,7 @@ static bool triggerPanelRegression(const juce::File& dir)
             FreeLfoEditor ed(p);
             ed.setSize(multiband ? 880 : 960, multiband ? 500 : 610);
             TriggerKey* key = nullptr;
-            for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) key = k;
+            for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) if (key == nullptr) key = k;   // the first one: Align comes after it
             check(key != nullptr && key->isVisible() && ed.getLocalBounds().contains(key->getBounds()), multiband ? "Multiband: the key is in the window" : "the key is in the window");
             if (key == nullptr) { ok = false; continue; }
             bool clear = true;
@@ -773,6 +772,39 @@ static bool triggerPanelRegression(const juce::File& dir)
             save(shot, dir.getChildFile(juce::String("trigger_panel") + (multiband ? "_multiband" : "") + (withSidechain ? "_on" : "_off") + ".png"));
             popup.reset();
         }
+    }
+    return ok;
+}
+
+// The Align key beside the trigger key (also in the narrowest Multiband bar), and its panel
+static bool alignPanelRegression(const juce::File& dir)
+{
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) { std::printf("  %-64s %s\n", what, cond ? "ok" : "FAILED"); ok = ok && cond; };
+    std::printf("align panel:\n");
+    FreeLfoProcessor p;
+    p.setRateAndBufferSizeDetails(48000.0, 512);
+    p.prepareToPlay(48000.0, 512);
+    PaperLookAndFeel laf; laf.applyColours();
+    setParam(p, "alignMs", 3.4f); setParam(p, "ringAmt", 0.4f);
+    for (const bool multiband : { false, true })
+    {
+        setParam(p, "mb", multiband ? 1.f : 0.f);
+        FreeLfoEditor ed(p);
+        ed.setSize(multiband ? 880 : 960, multiband ? 500 : 610);
+        TriggerKey* key = nullptr;
+        int seen = 0;
+        for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) if (++seen == 2) key = k;
+        check(key != nullptr && key->isVisible() && ed.getLocalBounds().contains(key->getBounds()), multiband ? "Multiband: the Align key is in the window" : "the Align key is in the window");
+        if (key == nullptr) { ok = false; continue; }
+        bool clear = true;
+        for (auto* c : ed.getChildren())
+            if (c != key && c->isVisible() && c->getBounds().getHeight() < 60 && c->getBounds().intersects(key->getBounds())) clear = false;
+        check(clear, multiband ? "Multiband: the Align key touches no neighbour" : "the Align key touches no neighbour");
+        auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<AlignPanel>(p, laf), nullptr);
+        const auto shot = ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.f);
+        save(shot, dir.getChildFile(juce::String("align_panel") + (multiband ? "_multiband" : "") + ".png"));
+        popup.reset();
     }
     return ok;
 }
@@ -2755,5 +2787,5 @@ int main(int argc, char** argv)
     const bool captionsOk = linkCaptionRegression();
     const bool glowOk = kickGlowRegression(dir);
     const bool polarityOk = polarityButtonRegression();
-    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && triggerPanelRegression(dir) && triggerMarkerRegression(dir) && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
+    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && triggerPanelRegression(dir) && alignPanelRegression(dir) && triggerMarkerRegression(dir) && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
 }

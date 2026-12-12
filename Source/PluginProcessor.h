@@ -10,6 +10,8 @@
 #include "TriggerDetector.h"
 #include "KickToCurve.h"
 #include "Headroom.h"
+#include "AutoAlign.h"
+#include "Spectra.h"
 
 class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -68,6 +70,7 @@ public:
         std::array<Envelope, numSlots> env;
         bool bezier = true;
         int bands = -1; // 0 = two bands, 1 = three; -1 = this step leaves the band count alone
+        float preMs = -1.f; // the Pre-duck line (trigPre) as it was; -1 = this step leaves it alone
     };
     static constexpr size_t maxUndo = 50;
     UndoState captureUndoState() const;
@@ -107,10 +110,31 @@ public:
     std::atomic<float> trigLevel { 0.f };
     std::atomic<unsigned> trigHits { 0 };
     std::atomic<bool> trigMonitor { false };
+    // How late each kick was found, for the panel: the time between the kick's real start (looked up in the last 25 ms of the
+    // sidechain once it is found) and the moment the detector caught it. Latest, and the worst of the last eight; -1 = none yet.
+    // A Pre-duck at least this long (plus a little) keeps the whole start of the kick clear of the sound.
+    std::atomic<float> trigLagLatestMs { -1.f }, trigLagWorstMs { -1.f };
+    // The Pre-duck that keeps the start of a kick clear, for a kick that is found `lagMs` late: that, plus 2.5 ms for the duck itself
+    // (with any Smooth above 0 the quick duck after a hit has a 0.3 ms time constant: 60 dB down takes 2.1 ms)
+    static float recommendedPreMs(float lagMs) { return juce::jlimit(0.f, 30.f, std::ceil((lagMs + 2.5f) * 10.f) / 10.f); }
+    void resetTrigLag() { trigLagLatestMs.store(-1.f); trigLagWorstMs.store(-1.f); lagCount = 0; }
     // True while the trigger's curve is waiting for the next kick (per curve: 0 = single, 1..3 = bands). The playhead then
     // stands still instead of being extrapolated forward between audio blocks.
     std::atomic<bool> uiResting[4] = { false, false, false, false };
+    // Auto align (message thread): alignStart() records about a second of the sound and the sidechain while the DAW plays;
+    // when alignState() is alignReady, alignFinish() finds the delay and polarity that make them add up and sets them.
+    enum AlignState { alignIdle = 0, alignListening = 1, alignReady = 2 };
+    static constexpr double alignSeconds = 1.0;
+    void alignStart();
+    void alignCancel() { capState.store(alignIdle, std::memory_order_release); }
+    int alignState() const { return capState.load(std::memory_order_acquire); }
+    // Adaptive's latest measurement, for the panel: the delay in ms (-1 = none yet) and whether it flips the polarity
+    std::atomic<float> adaptReadMs { -1.f };
+    std::atomic<bool> adaptReadInvert { false };
+    autoalign::Result alignFinish();   // sets "alignMs" and "polarity" when it found something; the result says what
     // Message thread: move each curve's pinned point (see EnvPoint::kick) to where the kick lands on that curve now
+    // Pre-duck is available with the trigger on, or with Adaptive on (its look-ahead makes it free, trigger or not)
+    bool preAvailable() const { return (pTrig != nullptr && pTrig->load() > 0.5f) || adaptSamples() > 0; }
     void syncKickAnchors();   // the Trigger panel is open: keep the level and hit lamp alive while the trigger is off
     // How many sidechain slices have been recorded in a row at the current rate and offset, per curve slot
     // (up to waveBins = one whole cycle): "curve from kick" must not read leftovers from an earlier setting
@@ -312,8 +336,9 @@ private:
     {
         int engine = engineCrossover; bool multiband = false, three = true;
         int slopeLow = 2, slopeHigh = 2;
-        int pre = 0;   // the trigger's pre-duck: how many samples the audio is delayed (0 = none; Linear phase has its own delay)
-        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && engine == o.engine && pre == o.pre; }
+        int pre = 0;   // how many samples the audio is delayed: the trigger's pre-duck plus Adaptive's look-ahead (0 = none; Linear phase has its own delay)
+        int adapt = 0; // of which Adaptive's look-ahead (0 = Adaptive off)
+        bool operator==(const Structure& o) const { return multiband == o.multiband && three == o.three && slopeLow == o.slopeLow && slopeHigh == o.slopeHigh && engine == o.engine && pre == o.pre && adapt == o.adapt; }
         bool linear() const { return multiband && engine == engineLinearPhase; }
     };
     static constexpr double fadeMs = 4.0; // length of each half of the dip around a structural switch
@@ -405,6 +430,66 @@ private:
     juce::AudioBuffer<float> scTrigDelayed;
     const float* trigSrc[2] = { nullptr, nullptr };   // what the trigger listens to in this piece of the block
     std::atomic<float>* pTrigPre = nullptr;
+
+    // Align delay: the sound is held back by up to 20 ms against the kick, while the curve keeps its own timing (no latency is
+    // reported: the point is to move the sound against the kick). Fractional only while the setting glides; settled, it is
+    // a plain whole-sample delay. At 0 and settled it does nothing at all.
+    struct AlignDelay
+    {
+        std::vector<float> data[2];
+        int pos = 0;
+        float cur = 0.f, sign = 1.f;       // the delay in samples right now, and the polarity (+1 or -1)
+        float oldDelay = 0.f, oldSign = 1.f;
+        int fadeLeft = 0, fadeLen = 1;     // a jump (Adaptive) crossfades from the old tap to the new one
+        void prepare(int maxSamples)
+        {
+            for (auto& d : data) d.assign((size_t) juce::jmax(8, maxSamples + 4), 0.f);
+            pos = 0; cur = 0.f; sign = 1.f; oldDelay = 0.f; oldSign = 1.f; fadeLeft = 0;
+        }
+        bool idle(float target) const { return cur == 0.f && target == 0.f && sign == 1.f && fadeLeft == 0; }
+        void startFade(float newDelay, float newSign, int length)
+        {
+            if (newDelay == cur && newSign == sign && fadeLeft == 0) return;
+            oldDelay = cur; oldSign = sign; cur = newDelay; sign = newSign;
+            fadeLen = juce::jmax(1, length); fadeLeft = fadeLen;
+        }
+        void process(float* const* io, int channels, int n, float target);
+    };
+    AlignDelay alignDelay;
+    std::atomic<float>* pAlignMs = nullptr;
+    // Auto align's recording (audio thread writes, message thread reads once the state says it is ready)
+    std::vector<float> capSound, capKick;
+    std::atomic<int> capState { alignIdle }, capPos { 0 };
+    // Ring mod: the bass is multiplied by (1 - amount x the kick's level), sample by sample
+    std::atomic<float> *pRingAmt = nullptr, *pRingSmooth = nullptr;
+    float ringEnv = 0.f, ringAmtPrev = 0.f;
+    // Spectra: ducks the sound only in the frequencies the kick has
+    std::atomic<float> *pSpectraAmt = nullptr, *pSpectraLen = nullptr;
+    Spectra spectra;
+    float spectraAmtPrev = 0.f;
+
+    // Adaptive (adds 200 ms of latency while on): the audio runs 200 ms late, so at every kick the plugin can look at what the
+    // sound does in the next 180 ms, work out the delay and polarity that suit this kick and this note, and have them in place
+    // when the kick reaches the output. It works on the input (before the delays), and replaces the Delay setting while it
+    // has a measurement.
+    std::atomic<float>* pAdaptive = nullptr;
+    static constexpr double adaptLookahead = 0.2, adaptWindow = 0.18;   // seconds
+    int adaptSamples() const;
+   // the look-ahead as a delay in samples (0 = off; not in Linear phase, which is late already)
+    int delayCap = 0;           // the longest the delay lines can hold
+    TriggerDetector adaptDet;
+    bool adaptWasOn = false;
+    std::vector<float> adaptRingSound, adaptRingKick, adaptWinSound, adaptWinKick;
+    long long adaptWritten = 0, streamPos = 0;      // input samples written to the ring so far / processed before this block
+    long long adaptQueue[4] = {};                   // kicks (as positions in the input) waiting for their 180 ms to pass
+    int adaptQueueCount = 0;
+    struct AdaptPending { long long at = 0; float delay = 0.f; bool invert = false; };
+    AdaptPending adaptPending[4];
+    int adaptPendingCount = 0;
+    bool adaptHave = false;                         // a measurement is in force
+    float adaptDelaySamples = 0.f;
+    autoalign::Workspace adaptWs;
+    void adaptFeed(const juce::AudioBuffer<float>& main, const float* const* sc, int scChannels, int n);
     int preSamples() const;   // the pre-duck as a delay in samples (0 when off); also the length of Linear phase's head start
     juce::AudioBuffer<float> scDelayed;   // this block's sidechain, delayed (sized in prepareToPlay)
     bool liveLinear() const;              // the parameters ask for the Linear phase type (audio or message thread)
@@ -432,6 +517,15 @@ private:
     int trigFast[4] = { 0, 0, 0, 0 };             // samples left of the quick start after a hit (the duck must not be slowed by declick)
     bool trigBegin(int scChannels);                 // once per piece: is the trigger working now? (also sets its parameters)
     bool trigSample(const float* const* sc, int scChannels, int i);
+    // The newest 25 ms of what the trigger hears (mono), so that a kick that was found late can be dated to where it really started
+    static constexpr int trigHistSize = 8192;
+    float trigHist[trigHistSize] = {};
+    unsigned trigHistPos = 0;
+    int trigBackdate = 0;          // samples: how far before the hit the kick really began, plus the smoothing's lag (what the curve starts ahead by)
+    float lagRing[8] = {};
+    int lagCount = 0;
+    std::atomic<float>* pTrigFull = nullptr;
+    int findKickStart() const;     // samples before now
     void trigWatch(const float* const* sc, int scChannels, int n);   // trigger off, panel open: run the detector for its meter only
 
 

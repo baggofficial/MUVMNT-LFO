@@ -200,6 +200,14 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
         triggerPopup = PresetMenu::openPanel(*this, triggerBtn, std::make_unique<TriggerPanel>(proc, laf),
                                              [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->triggerPopup.reset(); }); });
     };
+    addAndMakeVisible(alignBtn);
+    alignBtn.setTooltip("Align: hold the sound back against the kick, or ring-modulate it with the kick");
+    alignBtn.onClick = [this] {
+        if (alignPopup != nullptr) { alignPopup.reset(); return; }
+        juce::Component::SafePointer<FreeLfoEditor> safe(this);
+        alignPopup = PresetMenu::openPanel(*this, alignBtn, std::make_unique<AlignPanel>(proc, laf),
+                                           [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->alignPopup.reset(); }); });
+    };
     addAndMakeVisible(undoBtn);
     addAndMakeVisible(redoBtn);
     undoBtn.setEnabled(false);
@@ -421,8 +429,17 @@ void FreeLfoEditor::resized()
         separators.push_back(slot.withSizeKeepingCentre(1, 16));
     };
 
+    constexpr int together = 6; // controls that belong to one group
     // ---- first bar, global:  MUVMNT LFO  ...  undo redo | fps, light/dark | bypass
-    brand.setBounds(top.removeFromLeft(BrandMark::width));
+    // the name is gone (the host shows it): the bar's left side carries how the kick reaches the curve instead
+    brand.setVisible(false);
+    {
+        alignBtn.setBounds(top.removeFromLeft(76));
+        top.removeFromLeft(together);
+        triggerBtn.setBounds(top.removeFromLeft(96));
+        top.removeFromLeft(together);
+        retrigger.setBounds(top.removeFromLeft(toggleWidth("MIDI retrigger")));   // only shown in Hz mode, so it goes last
+    }
     // printed words (and the undo / redo arrows) on the rail, grouped by space alone: no boxes
     bypassBtn.setBounds(top.removeFromRight(84));   // the top right corner, in both tabs
     top.removeFromRight(2 * sz::groupGap);
@@ -435,7 +452,6 @@ void FreeLfoEditor::resized()
 
     // ---- second bar.  Left, how the sound is processed:  Single / Multiband, then (Multiband only) bands and type.
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset
-    constexpr int together = 6; // controls that belong to one group
     const bool narrow = tools.getWidth() < 900; // Multiband fills this bar: near the smallest window everything closes up a bit
     modeSwitch.setBounds(tools.removeFromLeft(narrow && mb ? ModeSwitchButton::narrowWidth : ModeSwitchButton::width));
     if (mb)
@@ -462,10 +478,6 @@ void FreeLfoEditor::resized()
         tools.removeFromRight(between);
         button->setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));
     }
-    tools.removeFromRight(14);
-    triggerBtn.setBounds(tools.removeFromRight(narrow && mb ? 88 : 96));
-    tools.removeFromRight(together);
-    retrigger.setBounds(tools.removeFromRight(toggleWidth("MIDI retrigger")));
 
     clipBtn.setVisible(mb);
     kickMaxBtn.setEnabled(! mb);   // it only works on the Full Band curve

@@ -66,7 +66,7 @@ juce::Point<float> EnvelopeEditor::toScreen(float x, float y) const
 
 float EnvelopeEditor::markerX() const
 {
-    if (proc.apvts.getRawParameterValue("trigger")->load() < 0.5f) return -1.f;
+    if (! proc.preAvailable()) return -1.f;   // the trigger is on, or Adaptive is (its look-ahead makes the pre-duck work in Sync too)
     const double cycle = cycleSecs();
     if (! (cycle > 1e-4)) return -1.f;
     const double ms = proc.apvts.getRawParameterValue("trigPre")->load();
@@ -962,6 +962,7 @@ void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
     if (markerX() >= 0.f && ! e.mods.isPopupMenu() && markerTab().contains(e.position))   // the Pre-duck handle
     {
         dragMarker = true;
+        markerStartMs = proc.apvts.getRawParameterValue("trigPre")->load();
         if (auto* prm = proc.apvts.getParameter("trigPre")) prm->beginChangeGesture();
         setMarkerFrom(e.position.x);
         return;
@@ -1103,6 +1104,12 @@ void EnvelopeEditor::mouseUp(const juce::MouseEvent&)
     {
         dragMarker = false;
         if (auto* prm = proc.apvts.getParameter("trigPre")) prm->endChangeGesture();
+        if (std::fabs(proc.apvts.getRawParameterValue("trigPre")->load() - markerStartMs) > 1e-4f)
+        {   // one undo step for the whole drag
+            auto before = proc.captureUndoState();
+            before.preMs = markerStartMs;
+            proc.pushUndo(std::move(before));
+        }
         repaint();
         return;
     }
@@ -1113,7 +1120,17 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if (markerX() >= 0.f && markerTab().contains(e.position))   // double-click the Pre-duck handle: back to none
     {
-        if (auto* prm = proc.apvts.getParameter("trigPre")) { prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getDefaultValue()); prm->endChangeGesture(); }
+        if (auto* prm = proc.apvts.getParameter("trigPre"))
+        {
+            const float was = proc.apvts.getRawParameterValue("trigPre")->load();
+            prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getDefaultValue()); prm->endChangeGesture();
+            if (std::fabs(proc.apvts.getRawParameterValue("trigPre")->load() - was) > 1e-4f)
+            {
+                auto before = proc.captureUndoState();
+                before.preMs = was;
+                proc.pushUndo(std::move(before));
+            }
+        }
         repaint();
         return;
     }

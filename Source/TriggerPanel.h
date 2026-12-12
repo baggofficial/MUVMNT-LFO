@@ -118,11 +118,11 @@ private:
 class TriggerPanel : public juce::Component, private juce::Timer
 {
 public:
-    static constexpr int width = 272, height = 218;
+    static constexpr int width = 272, height = 292;
 
     TriggerPanel(FreeLfoProcessor& p, juce::LookAndFeel& laf)
         : proc(p), onKey("Sidechain trigger", 0.f, false), threshold(p, "trigThresh", true, false), hold(p, "trigHold", false, false),
-          pre(p, "trigPre", false, false)
+          pre(p, "trigPre", false, false), autoPre("Auto pre-duck", 0.f, false), fullKey("Full band", 0.f, false)
     {
         setLookAndFeel(&laf);
         setSize(width, height);
@@ -131,8 +131,27 @@ public:
         addAndMakeVisible(threshold);
         addAndMakeVisible(hold);
         addAndMakeVisible(pre);
-        pre.setTooltip("Pre-duck: start the curve this long BEFORE the kick is heard, so the sound dips just before it. "
-                       "The audio is delayed by this much (your DAW is told, so other tracks stay in time). Free in Linear phase.");
+        addAndMakeVisible(autoPre);
+        addAndMakeVisible(fullKey);
+        autoPre.setTooltip("Sets Pre-duck from the kicks it has heard: how late the plugin finds them, plus 2.5 ms for the duck itself. "
+                           "With that, the whole start of every kick is clear of the sound.");
+        fullKey.setTooltip("The trigger listens to the whole signal, not just the part below 150 Hz. Use it when the sidechain is the kick alone "
+                           "and its start is mostly click (hats and snares would count too).");
+        autoPre.onClick = [this] {
+            const float worst = proc.trigLagWorstMs.load();
+            if (worst < 0.f) return;
+            if (auto* prm = proc.apvts.getParameter("trigPre"))
+            {
+                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->convertTo0to1(FreeLfoProcessor::recommendedPreMs(worst))); prm->endChangeGesture();
+            }
+        };
+        fullKey.onClick = [this] {
+            if (auto* prm = proc.apvts.getParameter("trigFull"))
+            {
+                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.f : 1.f); prm->endChangeGesture();
+            }
+        };        pre.setTooltip("Pre-duck: start the curve this long BEFORE the kick is heard, so the sound dips just before it. "
+                       "The audio is delayed by this much (your DAW is told, so other tracks stay in time). Free in Linear phase, and with Adaptive on (which also makes it work in Sync mode without the trigger).");
         onKey.setTooltip("A kick in the sidechain starts the curve. It plays once, then waits for the next kick.");
         onKey.onClick = [this] {
             if (onParam == nullptr) return;
@@ -157,7 +176,16 @@ public:
         r.removeFromTop(12);
         preCaption = r.removeFromTop(14);
         pre.setBounds(r.removeFromTop(16));
-        r.removeFromTop(10);
+        r.removeFromTop(8);
+        {
+            auto keys = r.removeFromTop(24);
+            autoPre.setBounds(keys.removeFromLeft(130));
+            keys.removeFromLeft(8);
+            fullKey.setBounds(keys.removeFromLeft(104));
+        }
+        r.removeFromTop(8);
+        lagRow = r.removeFromTop(34);
+        r.removeFromTop(6);
         statusRow = r.removeFromTop(32);
         hitLamp = juce::Rectangle<float>(9.f, 9.f).withCentre({ (float) getWidth() - 20.f, 24.f });
     }
@@ -181,14 +209,33 @@ public:
         if (flash > 0.f) { g.setColour(theme::lit.withAlpha(0.4f * flash)); g.fillRect(hitLamp.expanded(3.f)); }
         panelparts::drawLamp(g, hitLamp, flash > 0.f, theme::lit);
 
+        {   // how late kicks are found, and whether the Pre-duck covers it
+            const float worst = proc.trigLagWorstMs.load(std::memory_order_relaxed);
+            g.setFont(fonts::cond(13.f));
+            juce::String text;
+            bool short_ = false;
+            if (worst < 0.f) text = "Play a kick to see how late it is found.";
+            else
+            {
+                const float need = FreeLfoProcessor::recommendedPreMs(worst);
+                const float have = proc.apvts.getRawParameterValue("trigPre")->load();
+                short_ = have + 0.05f < need;
+                text = "Kicks are found up to " + juce::String(worst, 2) + " ms after they start. "
+                       + (short_ ? "Pre-duck " + juce::String(need, 1) + " ms or more keeps the whole start of the kick clear."
+                                 : "Pre-duck covers it: the sound is clear from the kick's first sample.");
+            }
+            g.setColour(short_ ? theme::amber : theme::sub);
+            g.drawFittedText(text, lagRow, juce::Justification::topLeft, 3, 1.f);
+        }
         g.setFont(fonts::cond(13.f));
         const bool connected = proc.sidechainActive.load(std::memory_order_relaxed);
         const bool on = proc.apvts.getRawParameterValue("trigger")->load() > 0.5f;
+        const bool adaptive = proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f;
         const bool linear = proc.apvts.getRawParameterValue("mb")->load() > 0.5f && juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == 2;
         juce::String note = on ? "Each kick starts the curve; it plays once." : "Off. Set the threshold against your kick, then switch on.";
         if (on && preMs >= 0.05f)
             note = "The curve starts " + juce::String(preMs, 1) + " ms before the kick. "
-                   + (linear ? "No added latency: Linear phase is late already." : "Adds " + juce::String(preMs, 1) + " ms of latency, which your DAW is told about.");
+                   + (linear ? "No added latency: Linear phase is late already." : adaptive ? "No added latency: Adaptive is late already." : "Adds " + juce::String(preMs, 1) + " ms of latency, which your DAW is told about.");
         if (! connected) note = "No sidechain connected: the curve keeps running as usual.";
         g.setColour(! connected ? theme::amber : theme::sub);
         g.drawFittedText(note, statusRow, juce::Justification::topLeft, 2, 1.f);
@@ -198,6 +245,7 @@ private:
     void timerCallback() override
     {
         onKey.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+        fullKey.setLit(proc.apvts.getRawParameterValue("trigFull")->load() > 0.5f);
         const auto hits = proc.trigHits.load(std::memory_order_relaxed);
         if (hits != seenHits) { seenHits = hits; flash = 1.f; }
         else if (flash > 0.f) flash = flash > 0.12f ? flash - 0.12f : 0.f;
@@ -210,8 +258,9 @@ private:
     FreeLfoProcessor& proc;
     TriggerKey onKey;
     TriggerBar threshold, hold, pre;
+    TriggerKey autoPre, fullKey;
     juce::RangedAudioParameter* onParam = nullptr;
-    juce::Rectangle<int> thresholdCaption, holdCaption, preCaption, statusRow;
+    juce::Rectangle<int> thresholdCaption, holdCaption, preCaption, lagRow, statusRow;
     juce::Rectangle<float> hitLamp;
     float flash = 0.f;
     unsigned seenHits = 0;

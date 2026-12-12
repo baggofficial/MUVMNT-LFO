@@ -92,6 +92,7 @@ private:
     bool onMarkerLine(juce::Point<float> p) const;   // within a few pixels of the dashed line (double-click: pin a point to it)
     int kickIndex() const;                           // the point pinned to the kick line in the curve on screen, or -1
     bool dragMarker = false;
+    float markerStartMs = 0.f;   // Pre-duck when the handle was grabbed (for undo)
     float lastMarkerShown = -2.f;
 
     juce::Point<float> toScreen(float x, float y) const;

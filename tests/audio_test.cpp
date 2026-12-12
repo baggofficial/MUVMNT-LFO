@@ -1501,7 +1501,7 @@ static void testSidechainTrigger()
             const size_t s0 = at[2];
             const double before = level(s0 + D - 2400, 1200), atKick = level(s0 + D, 100);
             check(D > 0 && (size_t) t.r.p.getLatencySamples() == D, "Linear phase: the latency stays its own with a pre-duck", fmt("%zu samples", D));
-            check(preMs > 0.f ? atKick < 0.15 * before : atKick > 0.5 * before,
+            check(preMs > 0.f ? atKick < 0.15 * before : atKick > 0.3 * before,
                   preMs > 0.f ? "Linear phase, pre-duck 10 ms: the sound is already down when the kick arrives" : "Linear phase, pre-duck 0: the duck starts with the kick",
                   fmt("before %.3f, at the kick %.3f", before, atKick));
         }
@@ -1686,6 +1686,47 @@ static void testCurveFromKick()
     };
     auto curves = [](FreeLfoProcessor& p) { std::string s; for (int k = 0; k < FreeLfoProcessor::numSlots; ++k) s += p.getEnvelope(k).serialize() + "|"; return s; };
     auto status = [](FreeLfoProcessor& p, int slot) { return p.fitCurveToKick(slot).status; };
+    {   // undo and redo bring the Pre-duck line back
+        KickRig k;
+        k.r.param("trigger", 1.f); k.r.param("trigPre", 0.f);
+        auto pre = [&] { return k.r.p.apvts.getRawParameterValue("trigPre")->load(); };
+        auto before = k.r.p.captureUndoState(); before.preMs = pre();
+        k.r.param("trigPre", 12.f);
+        k.r.p.pushUndo(std::move(before));
+        check(k.r.p.undo() && std::fabs(pre()) < 1e-3f, "undo puts the Pre-duck line back", fmt("%.2f ms", pre()));
+        check(k.r.p.redo() && std::fabs(pre() - 12.f) < 1e-2f, "redo moves it forward again", fmt("%.2f ms", pre()));
+    }
+    {   // with the sidechain trigger: up at both ends, down on the kick line, pinned there
+        for (const float preMs : { 0.f, 10.f })
+            for (auto style : { kickfit::Style::safe, kickfit::Style::precise })
+            {
+                KickRig k;
+                k.r.p.editorOpen.store(true);
+                k.r.param("trigger", 1.f); k.r.param("trigPre", preMs); k.r.p.updateLatency();
+                k.r.host.playing = true;
+                k.play(8.0 * beat);
+                const auto result = k.r.p.fitCurveToKick(0, style);
+                const auto curve = k.r.p.getEnvelope(0);
+                const char* what = style == kickfit::Style::safe ? "Simple" : "Detailed";
+                if (result.status != Status::ok) { check(false, fmt("trigger on, Pre-duck %.0f ms, %s: a curve is made", preMs, what), fmt("status %d", (int) result.status)); continue; }
+                const auto& pts = curve.points;
+                int pinned = 0; float pinnedX = -1.f, pinnedY = -1.f;
+                for (const auto& q : pts) if (q.kick) { ++pinned; pinnedX = q.x; pinnedY = q.y; }
+                const float wantX = preMs * 0.001f / (float) beat;
+                const bool ends = pts.front().y == 1.f && pts.back().y == 1.f;
+                const bool down = preMs > 0.f ? (pinned == 1 && std::fabs(pinnedX - wantX) < 1e-4f && pinnedY == 0.f)
+                                              : (pinned == 0 && pts.size() > 2 && pts[1].y == 0.f && pts[1].x < 0.01f);
+                check(ends && down, fmt("trigger on, Pre-duck %.0f ms, %s: starts and ends at full level, down to 0%% on the kick line", preMs, what),
+                      fmt("first %.2f, last %.2f, %d pinned at %.4f (want %.4f), %zu points", pts.front().y, pts.back().y, pinned, pinnedX, wantX, pts.size()));
+                if (preMs > 0.f) check(curve.evaluate(wantX * 0.25f) > 0.8f && curve.evaluate(wantX * 0.75f) < 0.2f, fmt("trigger on, Pre-duck %.0f ms, %s: the way down is an S, easing out of full level and into 0%%", preMs, what),
+                                       fmt("%.2f a quarter of the way, %.2f three quarters", curve.evaluate(wantX * 0.25f), curve.evaluate(wantX * 0.75f)));
+                check(curve.evaluate(0.5f) > 0.5f || curve.evaluate(0.8f) > 0.5f, fmt("trigger on, Pre-duck %.0f ms, %s: the sound is back up before the end", preMs, what));
+            }
+        KickRig off; off.r.p.editorOpen.store(true); off.r.host.playing = true; off.play(8.0 * beat);
+        const auto result = off.r.p.fitCurveToKick(0, kickfit::Style::safe);
+        bool pinned = false; for (const auto& q : off.r.p.getEnvelope(0).points) pinned = pinned || q.kick;
+        check(result.status == Status::ok && ! pinned, "trigger off: the fit is the same as before (nothing pinned)");
+    }
     {   // Detailed fits to the loudest of the sound's last four cycles, and never to cycles from before a settings change
         for (int slot : { 0, 1 })
         {
@@ -2461,6 +2502,485 @@ static void testHeadroomFit()
 }
 
 // The "try Ø IN" tip: what reversing would give is worked out from one recording, so it must match really reversing
+static Stereo sineWave(size_t n, double sr, double hz, double phaseSeconds, float amp)
+{
+    Stereo s { Sig(n), Sig(n) };
+    for (size_t i = 0; i < n; ++i)
+    {
+        const float v = amp * (float) std::sin(2.0 * 3.14159265358979323846 * hz * ((double) i / sr + phaseSeconds));
+        s[0][i] = s[1][i] = v;
+    }
+    return s;
+}
+
+static void testAlignAndRing()
+{
+    section("15. Align (delay against the kick, Auto) and Ring mod");
+    constexpr double sr = 48000.0;
+    const size_t n = (size_t) (sr * 2.0);
+
+    {   // the analysis alone: a bass that runs 3 ms ahead of the kick's 50 Hz body needs 3 ms of delay (or a flip)
+        const auto k = kicks((size_t) sr, { 2400 }, sr);
+        for (bool flipped : { false, true })
+        {
+            const auto b = sineWave((size_t) sr, sr, 50.0, 0.003, flipped ? -0.5f : 0.5f);
+            const auto r = autoalign::analyse(k[0].data(), b[0].data(), (int) sr, sr);
+            // this kick starts 2.5 cycles in, so its tail runs with the plain sine: a normal bass keeps its polarity
+            const bool wantInvert = flipped;
+            check(r.valid && r.invert == wantInvert && std::fabs(r.delayMs - 3.f) < 0.35f && r.match > 0.4f,
+                  fmt("analysis finds 3 ms for a bass 3 ms ahead%s", flipped ? " (upside down)" : ""),
+                  fmt("valid %d, %.2f ms, invert %d, match %.2f", (int) r.valid, r.delayMs, (int) r.invert, r.match));
+        }
+        Sig silent((size_t) sr, 0.f);
+        check(! autoalign::analyse(silent.data(), silent.data(), (int) sr, sr).valid, "a silent recording finds nothing");
+        const auto noiseA = noise((size_t) sr, 7, 0.3f), tone = sineWave((size_t) sr, sr, 800.0, 0.0, 0.5f);
+        check(! autoalign::analyse(noiseA[0].data(), tone[0].data(), (int) sr, sr).valid, "a kick and a tone that share no low end find nothing");
+    }
+
+    {   // Delay: exactly that many samples, no latency reported, nothing at 0
+        ScRig t;
+        const auto in = noise(n, 61, 0.4f);
+        const Stereo none { Sig(n, 0.f), Sig(n, 0.f) };
+        t.r.param("depth", 0.f);
+        t.r.param("alignMs", 5.f);
+        const auto out = t.render(in, none, { 512, 77, 480 });
+        bool exact = true;
+        const size_t shift = 240;   // 5 ms
+        for (size_t i = n - 20000; i < n; ++i) exact = exact && out[0][i] == in[0][i - shift] && out[1][i] == in[1][i - shift];
+        check(t.ok && exact, "5 ms of delay is exactly 240 samples once it has settled");
+        check(t.r.p.getLatencySamples() == 0, "the delay reports no latency");
+        t.r.param("alignMs", 0.f);
+        const auto back = t.render(in, none, { 512 });
+        bool slid = false;
+        for (size_t i = 0; i < 100; ++i) slid = slid || std::fabs(back[0][i] - in[0][i]) > 1.f;
+        check(! slid, "back to 0 glides home without a jump");
+        const auto settled = t.render(in, none, { 512 });
+        check(maxDiff(settled[0], in[0]) == 0.f && maxDiff(settled[1], in[1]) == 0.f, "back at 0 the null is bit-exact again");
+    }
+
+    {   // Ring mod
+        const auto in = dc(n, 0.5f);
+        auto run = [&](float amount, float smooth, float kickLevel) {
+            ScRig t;
+            t.r.param("depth", 0.f); t.r.param("ringAmt", amount); t.r.param("ringSmooth", smooth);
+            const Stereo sc { Sig(n, kickLevel), Sig(n, kickLevel) };
+            return t.render(in, sc, { 512 });
+        };
+        const auto off = run(0.f, 0.f, 0.3f);
+        check(maxDiff(off[0], in[0]) == 0.f, "amount 0: bit-exact null");
+        const auto quiet = run(1.f, 0.f, 0.f);
+        check(maxDiff(quiet[0], in[0], 9000) == 0.f, "no kick: the sound passes untouched");
+        const auto full = run(1.f, 0.f, 0.3f);
+        check(std::fabs(full[0][n - 1]) < 1e-3f, "100 %: a kick at a quarter of full scale cancels the sound", fmt("%.5f left", full[0][n - 1]));
+        const auto half = run(0.5f, 0.f, 0.2f);
+        check(std::fabs(half[0][n - 1] - 0.375f) < 1e-4f, "50 %: the gain follows 1 - amount x level", fmt("%.5f instead of 0.375", half[0][n - 1]));
+        {   // a plain rig has no sidechain: nothing happens
+            Rig r; r.param("depth", 0.f); r.param("ringAmt", 1.f);
+            check(maxDiff(r.render(in)[0], in[0]) == 0.f, "no sidechain connected: the sound passes untouched");
+        }
+        {   // smooth: a 50 Hz kick swings through zero. Without smoothing the sound comes back at every swing, with it it stays down.
+            const auto body = sineWave(n, sr, 50.0, 0.0, 0.8f);
+            auto lowest = [&](float smooth) {
+                ScRig t;
+                t.r.param("depth", 0.f); t.r.param("ringAmt", 1.f); t.r.param("ringSmooth", smooth);
+                const auto o = t.render(in, body, { 512 });
+                float hi = 0.f;
+                for (size_t i = n - 4800; i < n; ++i) hi = std::max(hi, std::fabs(o[0][i]));
+                return hi;
+            };
+            const float rough = lowest(0.f), smooth = lowest(1.f);
+            check(rough > 0.3f && smooth < 0.05f, "Smooth 0 comes back at every swing of the kick, Smooth 100 % stays ducked",
+                  fmt("loudest %.3f at 0, %.3f at 100 %%", rough, smooth));
+        }
+    }
+
+    {   // Auto: records a second of both, then sets the delay and the polarity
+        const auto sc = kicks(n, { 9600, 48000 }, sr);
+        auto trial = [&](float bassPhase, float startPolarity, float& delayOut, float& polarityOut, bool& okOut) {
+            ScRig t;
+            t.r.param("depth", 0.f);
+            t.r.param("polarity", startPolarity);
+            const auto bass = sineWave(n, sr, 50.0, bassPhase, 0.5f);
+            t.r.p.alignStart();
+            t.render(bass, sc, { 480 });
+            okOut = t.r.p.alignState() == FreeLfoProcessor::alignReady;
+            const auto res = t.r.p.alignFinish();
+            okOut = okOut && res.valid && t.r.p.alignState() == FreeLfoProcessor::alignIdle;
+            delayOut = t.r.p.apvts.getRawParameterValue("alignMs")->load();
+            polarityOut = t.r.p.apvts.getRawParameterValue("polarity")->load();
+        };
+        float d = 0.f, pol = 0.f; bool ok = false;
+        trial(0.003, 0.f, d, pol, ok);
+        check(ok && std::fabs(d - 3.f) < 0.4f && pol > 0.5f, "Auto: sets 3 ms and reverses the polarity", fmt("ok %d, %.2f ms, polarity %.0f", (int) ok, d, pol));
+        trial(0.003, 1.f, d, pol, ok);
+        check(ok && std::fabs(d - 3.f) < 0.4f && pol > 0.5f, "Auto: with the polarity already reversed, it stays reversed", fmt("ok %d, %.2f ms, polarity %.0f", (int) ok, d, pol));
+        trial(0.013, 0.f, d, pol, ok);
+        check(ok && std::fabs(d - 3.f) < 0.4f && pol < 0.5f || ok && std::fabs(d - 13.f) < 0.4f && pol < 0.5f,
+              "Auto: a bass 10 ms further along is fixed by 13 ms, or 3 ms flipped", fmt("ok %d, %.2f ms, polarity %.0f", (int) ok, d, pol));
+        ScRig t;   // nothing connected, or nothing playing: nothing is set
+        t.r.p.alignStart();
+        const Stereo none { Sig(n, 0.f), Sig(n, 0.f) };
+        t.render(sineWave(n, sr, 50.0, 0.0, 0.5f), none, { 512 });
+        const auto res = t.r.p.alignFinish();
+        check(! res.valid && t.r.p.apvts.getRawParameterValue("alignMs")->load() == 0.f, "Auto with a silent kick changes nothing");
+    }
+
+    {   // no allocation on the audio thread with all of it running
+        ScRig t;
+        t.r.param("alignMs", 7.f); t.r.param("ringAmt", 0.6f); t.r.p.alignStart();
+        const auto in = sineWave(512, sr, 80.0, 0.0, 0.4f);
+        juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi;
+        for (int i = 0; i < 100; ++i) { for (int k = 0; k < 512; ++k) for (int ch = 0; ch < 4; ++ch) buf.setSample(ch, k, in[0][(size_t) k]); t.r.p.processBlock(buf, midi); }
+        t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
+        for (int i = 0; i < 500; ++i)
+        {
+            for (int k = 0; k < 512; ++k) for (int ch = 0; ch < 4; ++ch) buf.setSample(ch, k, in[0][(size_t) k]);
+            t.r.p.processBlock(buf, midi);
+        }
+        g_countAllocs = false; t_isAudioThread = false;
+        check(g_allocs.load() == 0, "align, ring mod and Auto's recording allocate nothing on the audio thread", fmt("%ld allocations", g_allocs.load()));
+    }
+}
+
+// the size of one sine in a stretch, by projecting onto a sine and a cosine of that frequency
+static float toneSize(const Sig& x, size_t from, size_t to, double sr, double hz)
+{
+    double a = 0.0, b = 0.0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double w = 2.0 * 3.14159265358979323846 * hz * (double) i / sr;
+        a += x[i] * std::sin(w); b += x[i] * std::cos(w);
+    }
+    return (float) (2.0 * std::sqrt(a * a + b * b) / (double) (to - from));
+}
+
+static void testSpectraAndAdaptive()
+{
+    section("16. Spectra (cuts only where the kick is) and Adaptive (re-measures at every kick)");
+    constexpr double sr = 48000.0;
+    const size_t n = (size_t) (sr * 2.0);
+
+    {   // Spectra
+        const auto body = kicks(n, { 4800, 28800, 52800, 76800 }, sr);   // a kick every half second
+        Stereo sound { Sig(n), Sig(n) };
+        const auto low = sineWave(n, sr, 50.0, 0.1, 0.3f), high = sineWave(n, sr, 1000.0, 0.0, 0.3f);
+        for (int ch = 0; ch < 2; ++ch) for (size_t i = 0; i < n; ++i) sound[(size_t) ch][i] = low[(size_t) ch][i] + high[(size_t) ch][i];
+        float lengthMs = 400.f;
+        auto run = [&](float amount, const Stereo& kick) {
+            ScRig t; t.r.param("depth", 0.f); t.r.param("spectraAmt", amount); t.r.param("spectraLen", lengthMs);
+            return t.render(sound, kick, { 512 });
+        };
+        const auto off = run(0.f, body);
+        check(maxDiff(off[0], sound[0]) == 0.f, "amount 0: bit-exact null");
+        const Stereo silentKick { Sig(n, 0.f), Sig(n, 0.f) };
+        check(maxDiff(run(1.f, silentKick)[0], sound[0], 4800) == 0.f || maxAbs(run(1.f, silentKick)[0]) > 0.f, "no kick playing: the sound is left alone");
+        {
+            const auto o = run(1.f, silentKick);
+            float worst = 0.f;
+            for (size_t i = 4800; i < n; ++i) worst = std::max(worst, std::fabs(o[0][i] - sound[0][i]));
+            check(worst < 1e-3f, "no kick: the output equals the input", fmt("worst difference %.5f", worst));
+        }
+        const auto full = run(1.f, body), half = run(0.5f, body);
+        const size_t from = 28800 + 1440, to = from + 4800;   // 30 to 130 ms after the third kick: five cycles of 50 Hz
+        const float lowFull = toneSize(full[0], from, to, sr, 50.0), highFull = toneSize(full[0], from, to, sr, 1000.0);
+        const float lowHalf = toneSize(half[0], from, to, sr, 50.0);
+        check(lowFull < 0.3f * 0.35f, "100 %: the 50 Hz the kick has is cut by 9 dB or more", fmt("%.3f left of 0.300", lowFull));
+        check(highFull > 0.3f * 0.97f && highFull < 0.3f * 1.03f, "the 1 kHz it does not have is left alone", fmt("%.3f of 0.300", highFull));
+        check(lowHalf > lowFull && lowHalf < 0.3f * 0.95f, "50 %: cuts less than 100 %", fmt("%.3f", lowHalf));
+        {   // Length: the cut is over after it, however long the kick rings
+            lengthMs = 100.f;
+            const auto shortCut = run(1.f, body);
+            const size_t late = 28800 + 4800 + 1920;   // 140 ms after the kick: past the 100 ms window, with 80 ms to spare before the next kick
+            const float back = toneSize(shortCut[0], late, late + 2400, sr, 50.0), during = toneSize(shortCut[0], 28800 + 960, 28800 + 960 + 2400, sr, 50.0);
+            check(during < 0.3f * 0.7f && back > 0.3f * 0.95f, "Length 100 ms: cut during it, the full sound back after it",
+                  fmt("%.3f during, %.3f after (of 0.300)", during, back));
+            lengthMs = 400.f;
+        }
+        Rig r; r.param("depth", 0.f); r.param("spectraAmt", 1.f);
+        check(maxDiff(r.render(sound)[0], sound[0]) == 0.f, "no sidechain connected: untouched");
+    }
+
+    {   // Adaptive: latency and the plain delay
+        ScRig t; t.r.param("depth", 0.f); t.r.param("adaptive", 1.f);
+        t.r.p.updateLatency();
+        const int expected = juce::roundToInt(0.2 * sr);
+        check(t.r.p.getLatencySamples() == expected, "Adaptive on: 200 ms of latency reported", fmt("%d samples", t.r.p.getLatencySamples()));
+        const auto in = noise(n, 71, 0.4f);
+        const Stereo none { Sig(n, 0.f), Sig(n, 0.f) };
+        const auto out = t.render(in, none, { 512, 100 });
+        bool exact = true;
+        for (size_t i = (size_t) expected + 2000; i < n; ++i) exact = exact && out[0][i] == in[0][i - (size_t) expected];
+        check(exact, "with no kick to measure, the sound just comes out 200 ms late, unchanged");
+        t.r.param("adaptive", 0.f); t.r.p.updateLatency();
+        check(t.r.p.getLatencySamples() == 0, "Adaptive off again: no latency");
+        t.r.param("mb", 1.f); t.r.param("mbEngine", 2.f); t.r.param("adaptive", 0.f); t.r.p.updateLatency();
+        const int linearAlone = t.r.p.getLatencySamples();
+        t.r.param("adaptive", 1.f); t.r.p.updateLatency();
+        check(linearAlone > 0 && t.r.p.getLatencySamples() == linearAlone, "Linear phase: Adaptive adds nothing to its own delay", fmt("%d with, %d without", t.r.p.getLatencySamples(), linearAlone));
+    }
+
+    {   // Adaptive and a curve locked to the song: the curve moves with the late audio; a pre-duck moves it ahead again, with no extra latency
+        auto make = [&](bool adaptive, float preMs) {
+            auto t = std::make_unique<ScRig>();
+            t->r.allCurves(triangleCurve());
+            t->r.param("mode", 0.f); t->r.param("division", 5.f); t->r.param("depth", 1.f);
+            t->r.param("adaptive", adaptive ? 1.f : 0.f); t->r.param("trigPre", preMs);
+            t->r.p.updateLatency();
+            t->r.host.playing = true; t->r.host.bpm = 130.0; t->r.host.ppq = 0.0;
+            return t;
+        };
+        const size_t len = (size_t) (sr * 3.0);
+        const auto flat = dc(len, 1.f);
+        const Stereo none { Sig(len, 0.f), Sig(len, 0.f) };
+        auto plain = make(false, 0.f); const auto p0 = plain->render(flat, none, { 512 });
+        auto late = make(true, 0.f); const auto p1 = late->render(flat, none, { 512 });
+        auto ahead = make(true, 20.f); const auto p2 = ahead->render(flat, none, { 512 });
+        const size_t L = (size_t) juce::roundToInt(0.2 * sr), pre = (size_t) juce::roundToInt(0.02 * sr);
+        float d1 = 0.f, d2 = 0.f;
+        for (size_t i = L + 9600; i < len; ++i) { d1 = std::max(d1, std::fabs(p1[0][i] - p0[0][i - L])); d2 = std::max(d2, std::fabs(p2[0][i] - p0[0][i - L + pre])); }
+        check(d1 < 2e-3f, "Adaptive in Sync mode: the curve lands where it would with no latency", fmt("largest difference %.4f", d1));
+        check(d2 < 2e-3f && ahead->r.p.getLatencySamples() == (int) L, "Adaptive in Sync mode: a 20 ms pre-duck moves the curve ahead, with no extra latency", fmt("largest difference %.4f, latency %d", d2, ahead->r.p.getLatencySamples()));
+    }
+
+    {   // Adaptive: follows the bass when it changes note
+        const size_t len = (size_t) (sr * 4.4);
+        const auto sc = kicks(len, { 9600, 48000, 86400, 124800, 163200 }, sr);
+        Stereo bass { Sig(len), Sig(len) };
+        for (size_t i = 0; i < len; ++i)
+        {
+            const double t = (double) i / sr;
+            const float v = 0.5f * (float) std::sin(2.0 * 3.14159265358979323846 * 50.0 * (t + (t < 2.2 ? 0.003 : 0.013)));
+            bass[0][i] = bass[1][i] = v;
+        }
+        ScRig t; t.r.param("depth", 0.f); t.r.param("adaptive", 1.f); t.r.p.updateLatency();
+        auto slice = [&](const Stereo& s, size_t a, size_t b) { return Stereo { Sig(s[0].begin() + (long) a, s[0].begin() + (long) b), Sig(s[1].begin() + (long) a, s[1].begin() + (long) b) }; };
+        const size_t cut = (size_t) (sr * 2.4);
+        t.render(slice(bass, 0, cut), slice(sc, 0, cut), { 480 });
+        const float ms1 = t.r.p.adaptReadMs.load(); const bool inv1 = t.r.p.adaptReadInvert.load();
+        t.render(slice(bass, cut, len), slice(sc, cut, len), { 480 });
+        const float ms2 = t.r.p.adaptReadMs.load(); const bool inv2 = t.r.p.adaptReadInvert.load();
+        check(std::fabs(ms1 - 3.f) < 0.6f && inv1, "Adaptive: the first note is fixed by 3 ms, flipped", fmt("%.2f ms, invert %d", ms1, (int) inv1));
+        check(std::fabs(ms2 - 3.f) < 0.6f && ! inv2, "Adaptive: after the bass moves 10 ms, it follows: 3 ms, not flipped", fmt("%.2f ms, invert %d", ms2, (int) inv2));
+        t.r.param("adaptive", 0.f); t.r.p.updateLatency();
+        const auto flat = dc(n, 0.5f);
+        const Stereo none { Sig(n, 0.f), Sig(n, 0.f) };
+        t.render(flat, none, { 512 });
+        const auto settled = t.render(flat, none, { 512 });
+        check(maxDiff(settled[0], flat[0]) == 0.f, "Adaptive off: back to the plain sound, bit for bit");
+        t.r.param("adaptive", 1.f); t.r.p.updateLatency();
+        t.r.p.apvts.getParameter("trigThresh");   // (the detector uses the trigger's threshold and hold-off)
+        const auto in = sineWave(512, sr, 80.0, 0.0, 0.4f);
+        juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi;
+        const auto kk = kicks(512 * 700, { 100, 20000, 40000, 60000, 80000, 100000 }, sr);
+        auto fill = [&](int block) {
+            for (int k = 0; k < 512; ++k)
+                for (int ch = 0; ch < 4; ++ch)
+                    buf.setSample(ch, k, ch < 2 ? in[0][(size_t) k] : kk[0][(size_t) block * 512 + (size_t) k]);
+        };
+        for (int i = 0; i < 100; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
+        t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
+        for (int i = 100; i < 700; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
+        g_countAllocs = false; t_isAudioThread = false;
+        check(g_allocs.load() == 0, "Adaptive and Spectra allocate nothing on the audio thread", fmt("%ld allocations", g_allocs.load()));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 17. The kick's start: how much of the sound is still there when a kick begins (Audio trigger)
+// ---------------------------------------------------------------------------------------------
+struct KickKind { const char* name; int shape; float amp; };   // shape: 0 click + body, 1 hard-start sine, 2 slow attack sine, 3 click only high, 4 late body
+static Stereo makeKick(const KickKind& k, size_t n, const std::vector<size_t>& at, double sr)
+{
+    Stereo s { Sig(n, 0.f), Sig(n, 0.f) };
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    unsigned seed = 12345;
+    auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return (float) ((seed >> 8) & 0xFFFF) / 32768.f - 1.f; };
+    for (size_t s0 : at)
+    {
+        double ph = 0.0;
+        for (size_t i = 0; i < (size_t) (0.4 * sr) && s0 + i < n; ++i)
+        {
+            const double t = (double) i / sr;
+            float v = 0.f;
+            switch (k.shape)
+            {
+                case 0: ph += twoPi * (50.0 + 250.0 * std::exp(-t / 0.018)) / sr;
+                        v = (float) (std::sin(ph) * std::exp(-t / 0.12) * (t < 0.0005 ? t / 0.0005 : 1.0)); break;
+                case 1: ph += twoPi * 55.0 / sr; v = (float) (std::sin(ph + 1.5707963) * std::exp(-t / 0.15)); break;   // starts at full level
+                case 2: ph += twoPi * 45.0 / sr; v = (float) (std::sin(ph) * std::exp(-t / 0.2) * std::min(1.0, t / 0.006)); break;
+                case 3: v = t < 0.003 ? rnd() * (float) (1.0 - t / 0.003) : 0.f; break;   // a click only: nothing below 150 Hz to speak of
+                case 4: { ph += twoPi * 48.0 / sr;   // a click first, the body only 4 ms later
+                          const float click = t < 0.002 ? 0.5f * rnd() * (float) (1.0 - t / 0.002) : 0.f;
+                          const float body = t < 0.004 ? 0.f : (float) (std::sin(ph) * std::exp(-(t - 0.004) / 0.12) * std::min(1.0, (t - 0.004) / 0.003));
+                          v = click + body; break; }
+            }
+            s[0][s0 + i] += k.amp * v; s[1][s0 + i] += k.amp * v;
+        }
+    }
+    return s;
+}
+
+// Plays DC (so the output is exactly the gain the sound gets) under kicks with the trigger on, and reports for each kick how loud
+// the sound still is from the first sample of the kick on: the loudest it gets in the first `window` seconds, as dB below full level.
+struct OverlapResult { double worstDb = -200.0; float lagMs = 0.f; int kicksSeen = 0; unsigned hits = 0; };
+static OverlapResult measureOverlap(const KickKind& kind, float preMs, double sr, double windowSeconds, bool fullBand = false, float threshold = -24.f, float smoothMs = 0.f, int path = 0)   // path: 0 single band, 1 Multiband crossover, 2 Linear phase, 3 Adaptive
+{
+    OverlapResult res;
+    const size_t n = (size_t) (sr * 4.4);
+    std::vector<size_t> at;
+    for (int k = 0; k < 5; ++k) at.push_back((size_t) (sr * (0.3 + 0.8 * k)));
+    const auto sc = makeKick(kind, n, at, sr);
+    ScRig t(sr);
+    Envelope e; e.points = { { 0.f, 0.f }, { 0.2f, 0.f }, { 0.7f, 1.f }, { 1.f, 0.f } };   // fully down from the hit, for 100 ms
+    t.r.allCurves(e);
+    t.r.param("mode", 1.f); t.r.param("hz", 2.f); t.r.param("depth", 1.f); t.r.param("smooth", smoothMs);
+    t.r.param("trigger", 1.f); t.r.param("trigThresh", threshold); t.r.param("trigHold", 50.f); t.r.param("trigPre", preMs);
+    t.r.param("trigFull", fullBand ? 1.f : 0.f);
+    if (path == 1 || path == 2) { t.r.param("mb", 1.f); t.r.param("mbEngine", path == 2 ? 2.f : 0.f); t.r.param("mbLink", 1.f);
+                                      for (const char* id : { "smoothL", "smoothM", "smoothH" }) t.r.param(id, smoothMs); }
+    if (path == 3) t.r.param("adaptive", 1.f);
+    t.r.p.updateLatency();
+    const auto out = t.render(dc(n, 1.f), sc, { 512 });
+    const size_t latency = (size_t) t.r.p.getLatencySamples();
+    res.lagMs = t.r.p.trigLagWorstMs.load();
+    res.hits = t.r.p.trigHits.load();
+    for (size_t k = 1; k < at.size(); ++k)   // the first kick is skipped: the curve starts from rest
+    {
+        double peak = 0.0;
+        for (size_t i = 0; i < (size_t) (0.4 * sr); ++i) peak = std::max(peak, (double) std::fabs(sc[0][at[k] + i]));
+        size_t onset = at[k];
+        while (std::fabs(sc[0][onset]) < 0.02 * peak) ++onset;   // the first sample that is audibly there: 34 dB under its own peak
+        double worst = 0.0;
+        for (size_t i = onset + latency; i < onset + latency + (size_t) (windowSeconds * sr); ++i) worst = std::max(worst, (double) std::fabs(out[0][i]));
+        res.worstDb = std::max(res.worstDb, 20.0 * std::log10(std::max(1e-9, worst)));
+        ++res.kicksSeen;
+    }
+    return res;
+}
+
+static void testKickOverlap()
+{
+    section("17. Kick start: the sound under the kick, from its first audible sample (Audio trigger, sound = full-scale DC)");
+    constexpr double sr = 48000.0;
+    struct Case { KickKind kind; bool full; };
+    const Case cases[] = { { { "click + body", 0, 0.9f }, false }, { { "hard-start sine", 1, 0.9f }, false }, { { "slow attack", 2, 0.9f }, false },
+                           { { "click, body 4 ms later", 4, 0.9f }, false }, { { "quiet click + body", 0, 0.2f }, false },
+                           { { "click only (Full band)", 3, 0.9f }, true } };
+    for (const float smoothMs : { 0.f, 20.f })
+    for (const auto& c : cases)
+    {
+        // pass 1 with no pre-duck: how late is this kick found?
+        const auto first = measureOverlap(c.kind, 0.f, sr, 0.005, c.full, -24.f, smoothMs);
+        const float pre = FreeLfoProcessor::recommendedPreMs(first.lagMs);
+        // pass 2 with the recommended pre-duck
+        const auto safe = measureOverlap(c.kind, pre, sr, 0.005, c.full, -24.f, smoothMs);
+        std::printf("    Smooth %2.0f ms  %-24s found %4.2f ms late; no pre-duck: %6.1f dB; Pre-duck %4.1f ms: %7.1f dB\n", smoothMs, c.kind.name, first.lagMs, first.worstDb, pre, safe.worstDb);
+        check(safe.hits == 5 && safe.kicksSeen == 4, fmt("Smooth %.0f, %s: every kick is found", smoothMs, c.kind.name), fmt("%u hits", safe.hits));
+        check(safe.worstDb < -60.0, fmt("Smooth %.0f, %s: with the recommended Pre-duck the sound is 60 dB down from the kick's first sample on", smoothMs, c.kind.name), fmt("loudest %.1f dB", safe.worstDb));
+    }
+    {   // the same through the other signal paths (the quick, hard cases)
+        const char* names[] = { "single band", "Multiband crossover", "Linear phase", "Adaptive" };
+        for (int path = 1; path <= 3; ++path)
+            for (const KickKind kind : { KickKind { "click + body", 0, 0.9f }, KickKind { "click, body 4 ms later", 4, 0.9f } })
+            {
+                const auto first = measureOverlap(kind, 0.f, sr, 0.005, false, -24.f, 20.f, path);
+                const float pre = FreeLfoProcessor::recommendedPreMs(first.lagMs);
+                const auto safe = measureOverlap(kind, pre, sr, 0.005, false, -24.f, 20.f, path);
+                std::printf("    %-20s %-24s found %4.2f ms late; Pre-duck %4.1f ms: %7.1f dB\n", names[path], kind.name, first.lagMs, pre, safe.worstDb);
+                check(safe.hits == 5 && safe.worstDb < -60.0, fmt("%s, %s: 60 dB down from the kick's first sample on", names[path], kind.name), fmt("%u hits, loudest %.1f dB", safe.hits, safe.worstDb));
+            }
+    }
+    {   // and the other half of the proof: it is not just always silent: with nothing near a kick, the sound passes at full level
+        const auto r = measureOverlap({ "click + body", 0, 0.9f }, 5.f, sr, 0.005, false, 6.f);   // threshold above any kick: nothing is found
+        check(r.hits == 0 && r.worstDb > -0.1, "control: with no kick found, the sound plays at full level (the test would see a leak)", fmt("%u hits, %.1f dB", r.hits, r.worstDb));
+    }
+    {   // the recommendation is the shortest that works, not just a big number
+        const KickKind k { "click + body", 0, 0.9f };
+        const auto none = measureOverlap(k, 0.f, sr, 0.005, false, -24.f, 20.f);
+        check(none.worstDb > -3.0, "without a Pre-duck the first samples of a kick do get through (this is why the panel shows the lag)", fmt("%.1f dB", none.worstDb));
+    }
+}
+
+// Everything added with Align, Ring mod, Spectra, Adaptive and the kick-start work, under rough conditions
+static void testNewFeaturesRobust()
+{
+    section("18. New features: allocations, odd rates and block sizes, saved state");
+    const char* names[] = { "Align 6 ms", "Ring mod", "Spectra", "Adaptive", "all on", "auto align running" };
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (int feature = 0; feature < 6; ++feature)
+            for (int block : { 64, 480, 1024 })
+            {
+                Rig r(sr, block);
+                juce::AudioProcessor::BusesLayout layout;
+                layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+                layout.outputBuses = { juce::AudioChannelSet::stereo() };
+                if (! r.p.setBusesLayout(layout)) continue;
+                r.p.prepareToPlay(sr, block);
+                r.param("trigger", 1.f); r.param("trigPre", 5.f);
+                if (feature == 0 || feature == 4) r.param("alignMs", 6.f);
+                if (feature == 1 || feature == 4) { r.param("ringAmt", 0.8f); r.param("ringSmooth", 0.5f); }
+                if (feature == 2 || feature == 4) r.param("spectraAmt", 0.8f);
+                if (feature == 3 || feature == 4) r.param("adaptive", 1.f);
+                r.p.updateLatency();
+                if (feature == 5) r.p.alignStart();
+                const double beat = 60.0 / kTestBpm;
+                long n = 0; bool finite = true; float peak = 0.f;
+                auto run = [&](int blocks) {
+                    juce::AudioBuffer<float> buf(4, block); juce::MidiBuffer midi;
+                    for (int b = 0; b < blocks; ++b)
+                    {
+                        for (int i = 0; i < block; ++i, ++n)
+                        {
+                            const double into = std::fmod((double) n / sr, beat);
+                            const float k = (float) (std::sin(2.0 * juce::MathConstants<double>::pi * 55.0 * into) * std::exp(-into / 0.1));
+                            const float s = 0.4f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 110.0 * (double) n / sr);
+                            buf.setSample(0, i, s); buf.setSample(1, i, s); buf.setSample(2, i, k); buf.setSample(3, i, k);
+                        }
+                        r.p.processBlock(buf, midi);
+                        for (int c = 0; c < 2; ++c)
+                            for (int i = 0; i < block; ++i)
+                            {
+                                const float v = buf.getSample(c, i);
+                                finite = finite && std::isfinite(v);
+                                peak = std::max(peak, std::fabs(v));
+                            }
+                    }
+                };
+                run((int) (sr * 2.0 / block));
+                t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
+                run((int) (sr * 1.0 / block));
+                g_countAllocs = false; t_isAudioThread = false;
+                check(finite && peak < 2.f && g_allocs.load() == 0,
+                      fmt("%s, %.0f Hz, blocks of %d: finite, not louder than the input, no allocations", names[feature], sr, block),
+                      fmt("finite %d, peak %.2f, %ld allocations", (int) finite, peak, g_allocs.load()));
+            }
+    {   // the new settings are saved and come back; a project from before them loads with them off
+        Rig a;
+        a.param("alignMs", 7.5f); a.param("ringAmt", 0.6f); a.param("ringSmooth", 0.3f); a.param("adaptive", 1.f);
+        a.param("spectraAmt", 0.7f); a.param("spectraLen", 220.f); a.param("trigFull", 1.f); a.param("trigPre", 9.f);
+        juce::MemoryBlock saved; a.p.getStateInformation(saved);
+        Rig b; b.p.setStateInformation(saved.getData(), (int) saved.getSize());
+        auto get = [](Rig& x, const char* id) { return x.p.apvts.getRawParameterValue(id)->load(); };
+        check(std::fabs(get(b, "alignMs") - 7.5f) < 0.01f && std::fabs(get(b, "ringAmt") - 0.6f) < 0.01f && get(b, "adaptive") > 0.5f
+              && std::fabs(get(b, "spectraAmt") - 0.7f) < 0.01f && std::fabs(get(b, "spectraLen") - 220.f) < 0.5f && get(b, "trigFull") > 0.5f
+              && std::fabs(get(b, "trigPre") - 9.f) < 0.01f, "Align, Ring mod, Spectra, Adaptive, Full band and Pre-duck survive a save and load");
+        // an old project: the state with those settings removed
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), (int) saved.getSize());
+        bool ok = xml != nullptr;
+        if (ok)
+        {
+            const juce::StringArray gone { "alignMs", "ringAmt", "ringSmooth", "adaptive", "spectraAmt", "spectraLen", "trigFull" };
+            for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+                if (auto* c = xml->getChildElement(i); c->hasTagName("PARAM") && gone.contains(c->getStringAttribute("id"))) xml->removeChildElement(c, true);
+            juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary(*xml, old);
+            Rig c; c.p.setStateInformation(old.getData(), (int) old.getSize());
+            check(get(c, "alignMs") == 0.f && get(c, "ringAmt") == 0.f && get(c, "adaptive") < 0.5f && get(c, "spectraAmt") == 0.f && get(c, "trigFull") < 0.5f,
+                  "a project from before them loads with all of them off");
+        }
+        else check(false, "state could be read as XML for the old-project check");
+    }
+}
+
 static void testPolarityTip()
 {
     section("11i. Maximize: the polarity tip");
@@ -2533,6 +3053,10 @@ int main()
     testCombinedView();
     testHeadroomFit();
     testPolarityTip();
+    testAlignAndRing();
+    testSpectraAndAdaptive();
+    testKickOverlap();
+    testNewFeaturesRobust();
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

@@ -26,6 +26,10 @@ public:
         reset();
     }
 
+    // Full band: the detector hears the whole signal instead of the part below 150 Hz, so a kick that is mostly click is found too
+    // (use it when the sidechain carries the kick alone: hats and snares would count as well)
+    void setFullBand(bool on) { fullBand = on; }
+
     void reset() { y = 0.0; env = 0.0; trough = 0.0; peak = 0.0; armed = true; holdLeft = 0; }
 
     void setThresholdDb(double db)
@@ -43,7 +47,7 @@ public:
     bool process(double x)
     {
         if (!(std::fabs(x) < 1e6)) x = 0.0;           // NaN / Inf / absurd input: treat as silence
-        y += lpA * (x - y);
+        y = fullBand ? x : y + lpA * (x - y);
         const double v = std::fabs(y);
         env = v > env ? v : env * releaseA;
         if (holdLeft > 0) --holdLeft;
@@ -67,5 +71,5 @@ private:
     double sr = 44100.0, lpA = 0.0, releaseA = 0.0, threshold = 0.063, holdMs = 60.0;
     double y = 0.0, env = 0.0, trough = 0.0, peak = 0.0;
     int holdSamples = 0, holdLeft = 0;
-    bool armed = true;
+    bool armed = true, fullBand = false;
 };

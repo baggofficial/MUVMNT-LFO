@@ -7,6 +7,7 @@
 #include "MultibandPanel.h"
 #include "PresetMenu.h"
 #include "TriggerPanel.h"
+#include "AlignPanel.h"
 #include "BrandMark.h"
 
 class FreeLfoEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -56,6 +57,8 @@ private:
     PresetButton presetBtn;
     TriggerKey triggerBtn { "Trigger", 3.5f, true };   // among the curve tools: opens the sidechain trigger panel
     std::unique_ptr<juce::Component> triggerPopup;
+    TriggerKey alignBtn { "Align", 3.5f, true };       // opens the Align panel: delay against the kick, ring mod
+    std::unique_ptr<juce::Component> alignPopup;
     std::unique_ptr<juce::Component> presetPopup; // the open preset popup (a layer inside this window), if any
     juce::TooltipWindow tooltipWindow { this, 500 }; // the icon buttons explain themselves on hover
     juce::TextButton reset { "Reset curve" };
@@ -103,6 +106,8 @@ private:
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
         triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+        alignBtn.setLit(proc.apvts.getRawParameterValue("alignMs")->load() > 0.004f || proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0004f
+                         || proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0004f || proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
         syncViewButtons();
         if (multibandOn() != shownMb) updateTab();
         else if (!shownMb) rate.updateText();   // cheap: only touches the label if the text really changed
