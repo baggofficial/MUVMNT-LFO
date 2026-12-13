@@ -447,8 +447,8 @@ public:
         setToggleState(view == View::whole, juce::dontSendNotification);
         setTooltip(view == View::hidden ? juce::String("Kick: hidden. Click to show it. Only changes the picture.")
                    : ! multi ? juce::String("Kick: shown. Click to hide it. Only changes the picture.")
-                   : view == View::whole ? juce::String("Kick: the whole kick. Click to hide it. Only changes the picture.")
-                                         : juce::String("Kick: the selected band's part. Click for the whole kick. Only changes the picture."));
+                   : view == View::whole ? juce::String("Kick: the whole kick, as it really is. Click for only the selected band's filtered part. Only changes the picture.")
+                                         : juce::String("Kick: only the selected band's part, filtered without delay so it lines up with the real kick. Click to hide it. Only changes the picture."));
         repaint();
     }
     View getView() const { return view; }

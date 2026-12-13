@@ -331,8 +331,10 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     scTrigDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     scDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     setLatencySamples(wantedLatency());
-    dynEq.reset(); scDynEq.reset();
-    scCrossover.prepare(sampleRate);
+    dynEq.reset();
+    kickPos = 0; kickWritten.store(0); kickDone = 0;
+    for (int b = 0; b < 3; ++b)
+        for (int i = 0; i < waveBins; ++i) { kickFrom[(size_t) b][(size_t) i].store(0); kickTo[(size_t) b][(size_t) i].store(0); }
     for (int b = 0; b < 3; ++b) { bandFreePhase[b] = 0.0; bandSmoothed[b] = 1.f; bandLastBin[b] = -1; laneSigValid[b] = false; laneDeclick[b] = 0; gate[b] = 1.f; }
     structureInit = false; fadeOutLeft = fadeInLeft = 0;
     singleSigValid = false; singleDeclick = 0;
@@ -436,12 +438,75 @@ void FreeLfoProcessor::applyBandCurves(const std::array<Envelope, 3>& curves, bo
     setSwitch(apvts, "mbBands", threeBands);
 }
 
+void FreeLfoProcessor::refreshBandKick()
+{
+    const long long written = kickWritten.load(std::memory_order_acquire);
+    if (written == kickDone) return;
+    if (written < kickDone) kickDone = 0;
+    const double sr = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
+    // the filters ring for a while either side: that much is read before the first new sample, and the newest stretch is
+    // done again next time, when what comes after it is known
+    const long long margin = juce::jmin((long long) (0.15 * sr), (long long) kickRingSize / 8);
+    const long long oldest = juce::jmax(0ll, written - kickRingSize + margin);
+    const long long validFrom = juce::jmax(oldest, kickDone - margin);
+    const long long start = juce::jmax(juce::jmax(0ll, written - kickRingSize + 8192), validFrom - margin);
+    kickDone = written;
+
+    size_t size = 1;
+    while (size < (size_t) (written - start + margin)) size <<= 1;   // the padding keeps the two ends from wrapping into each other
+    std::vector<std::complex<double>> spectrum(size), band;
+    for (long long i = start; i < written; ++i)
+        spectrum[(size_t) (i - start)] = (double) kickRing[(size_t) (i & (kickRingSize - 1))].load(std::memory_order_relaxed);
+    // Past the newest sample the signal is carried on, turned round and faded out: cutting it off there would be a step, and the
+    // upper bands would show a hit that never happened
+    for (long long k = 1; k <= margin && written - 1 - k >= start; ++k)
+    {
+        const double fade = 0.5 + 0.5 * std::cos(juce::MathConstants<double>::pi * (double) k / (double) margin);
+        const size_t last = (size_t) (written - 1 - start);
+        spectrum[last + (size_t) k] = fade * (2.0 * spectrum[last].real() - spectrum[last - (size_t) k].real());
+    }
+    zerophase::fft(spectrum, false);
+
+    const auto v = [this](const char* id) { return (double) apvts.getRawParameterValue(id)->load(); };
+    const bool three = v("mbBands") > 0.5, dyn = juce::roundToInt(v("mbEngine")) == 1;
+    const double f1 = juce::jlimit(20.0, 0.45 * sr, three ? juce::jmin(1000.0, v("xLow")) : v("xLow"));
+    const double f2 = juce::jlimit(f1 * 1.2, juce::jmax(f1 * 1.2, 0.45 * sr), v("xHigh"));
+    Splitter first, second;
+    first.set(f1, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(v("slopeLow"))));
+    second.set(f2, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(v("slopeHigh"))));
+
+    for (int b = 0; b < 3; ++b)
+    {
+        if (b == 1 && ! three) continue;
+        zerophase::apply(spectrum, sr, [&](double hz) {
+            if (dyn) return DynamicEq::soloMagnitude(b, hz, f1, f2, three, sr);
+            if (b == 0) return first.lowMagnitude(hz, sr);
+            if (! three) return first.highMagnitude(hz, sr);
+            return first.highMagnitude(hz, sr) * (b == 1 ? second.lowMagnitude(hz, sr) : second.highMagnitude(hz, sr));
+        }, band);
+        for (size_t i = 0; i < (size_t) waveBins; ++i)
+        {
+            const long long from = kickFrom[(size_t) b][i].load(std::memory_order_relaxed), to = kickTo[(size_t) b][i].load(std::memory_order_relaxed);
+            if (to <= from || from < validFrom || to > written) continue;
+            float lo = 1e9f, hi = -1e9f;
+            for (long long n = from; n < to; ++n)
+            {
+                const float y = (float) band[(size_t) (n - start)].real();
+                lo = juce::jmin(lo, y); hi = juce::jmax(hi, y);
+            }
+            bandScMin[(size_t) b][i].store(lo, std::memory_order_relaxed);
+            bandScMax[(size_t) b][i].store(hi, std::memory_order_relaxed);
+        }
+    }
+}
+
 kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
 {
     slot = juce::jlimit(0, numSlots - 1, slot);
     kickfit::Result result;
     if (! sidechainActive.load()) { result.status = kickfit::Status::noSidechain; return result; }
     if (scFresh[(size_t) slot].load() < waveBins - 8) { result.status = kickfit::Status::notReady; return result; }
+    if (slot > 0) refreshBandKick();
 
     // the loudest |sample| of each slice, for one slot
     using Bins = std::array<std::atomic<float>, waveBins>;
@@ -1235,7 +1300,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     crossover.reset();   // a different filter structure can't inherit the old state; nobody can hear it
                     linCrossover.reset();
-                    dynEq.reset(); scDynEq.reset();
+                    dynEq.reset();
                     fcLowS = fcHighS = -1.0;
                 }
                 applied = live;
@@ -1562,7 +1627,6 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     if constexpr (! useDynamicEq)
     {
         crossover.setSlopes((Slope) applied.slopeLow, (Slope) applied.slopeHigh);
-        if (scOn) scCrossover.setSlopes((Slope) applied.slopeLow, (Slope) applied.slopeHigh);
     }
     const double targetLow = three ? juce::jmin(1000.0, (double) readParam(pXLow, 200.f)) : (double) readParam(pXLow, 200.f), // 3 bands: low split tops out at 1 kHz
                  targetHigh = readParam(pXHigh, 2500.f);
@@ -1571,13 +1635,11 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         if constexpr (useDynamicEq)
         {
             dynEq.setFrequencies(fcLowS, fcHighS, sr);
-            if (scOn) scDynEq.setFrequencies(fcLowS, fcHighS, sr);
         }
         else
         {
             if (linear) linCrossover.setTarget(fcLowS, fcHighS, (Slope) applied.slopeLow, (Slope) applied.slopeHigh, three);
             else crossover.setFrequencies(fcLowS, fcHighS);
-            if (scOn) scCrossover.setFrequencies(fcLowS, fcHighS);
         }
     };
     tune();
@@ -1733,7 +1795,6 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             if (analyse) { avg[0] += bands[0]; avg[1] += bands[1]; avg[2] += bands[2]; }
         }
 
-        double sb[3] = { 0.0, 0.0, 0.0 };
         float wholeKick = 0.f;
         if (scOn)
         {
@@ -1742,8 +1803,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             x /= (double) scChannels;
             if (!(std::fabs(x) < 1e9)) x = 0.0;
             wholeKick = (float) x;
-            if constexpr (useDynamicEq) scDynEq.process(0, x, three, DynamicEq::Mix {}, sb);
-            else { if (three) scCrossover.process3(0, x, sb); else scCrossover.process2(0, x, sb); }
+            kickRing[(size_t) (kickPos & (kickRingSize - 1))].store(wholeKick, std::memory_order_relaxed);
+            ++kickPos;
         }
 
         if (analyse)
@@ -1772,7 +1833,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                         if (value < low.load(std::memory_order_relaxed)) low.store(value, std::memory_order_relaxed);
                         if (value > high.load(std::memory_order_relaxed)) high.store(value, std::memory_order_relaxed);
                     };
-                    record(bandScMin[(size_t) b], bandScMax[(size_t) b], (float) sb[b]);
+                    if (isNew) kickFrom[(size_t) b][(size_t) bin[b]].store(kickPos - 1, std::memory_order_relaxed);
+                    kickTo[(size_t) b][(size_t) bin[b]].store(kickPos, std::memory_order_relaxed);
                     record(fullScMin[(size_t) b], fullScMax[(size_t) b], wholeKick);
                 }
                 auto& lo = bwMin[(size_t) b][(size_t) bin[b]];
@@ -1786,6 +1848,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 bandLastBin[b] = bin[b];
             }
     }
+    kickWritten.store(kickPos, std::memory_order_release);
     if (bad) { crossover.reset(); dynEq.reset(); linCrossover.reset(); }
     if (trigOn) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
     for (int b = 0; b < 3; ++b) uiResting[b + 1].store(trigOn && trigPos[b + 1] >= trigEnd[b], std::memory_order_relaxed);
@@ -1808,7 +1871,7 @@ void FreeLfoProcessor::getStateInformation(juce::MemoryBlock& dest)
     state.setProperty("envMid", juce::String(getEnvelope(2).serialize()), nullptr);
     state.setProperty("envHigh", juce::String(getEnvelope(3).serialize()), nullptr);
     state.setProperty("endZone", showEndZone.load(), nullptr);
-    state.setProperty("fullKick", showFullKick.load(), nullptr);
+    state.setProperty("bandKick", ! showFullKick.load(), nullptr);
     state.setProperty("hideKick", hideKick.load(), nullptr);
     state.setProperty("hidePlayhead", hidePlayhead.load(), nullptr);
     state.setProperty("combined", showCombined.load(), nullptr);
@@ -1850,7 +1913,7 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
                     if (! std::isfinite(apvts.getRawParameterValue(ranged->paramID)->load()))
                         ranged->setValueNotifyingHost(ranged->getDefaultValue());
             showEndZone.store(state.hasProperty("endZone") && (bool) state["endZone"]);
-            showFullKick.store(state.hasProperty("fullKick") && (bool) state["fullKick"]);
+            showFullKick.store(! (state.hasProperty("bandKick") && (bool) state["bandKick"]));
             hideKick.store(state.hasProperty("hideKick") && (bool) state["hideKick"]);
             hidePlayhead.store(state.hasProperty("hidePlayhead") && (bool) state["hidePlayhead"]);
             showCombined.store(state.hasProperty("combined") && (bool) state["combined"]);

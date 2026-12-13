@@ -2348,7 +2348,7 @@ int main(int argc, char** argv)
                 setParam(q, "polarity", 0.f);
                 play("cancel_back.png");
             }
-            { // the kick button in the top bar: Multiband goes band's part -> whole kick -> hidden -> band's part; Full Band shows / hides
+            { // the kick button in the top bar: Multiband goes whole kick -> band's part -> hidden -> whole kick; Full Band shows / hides
                 KickViewButton* btn = nullptr;
                 for (auto* child : qe->getChildren()) if (auto* k = dynamic_cast<KickViewButton*>(child)) btn = k;
                 const juce::String tab = mbOn ? "multiband" : "single";
@@ -2361,19 +2361,19 @@ int main(int argc, char** argv)
                     using View = KickViewButton::View;
                     auto is = [&](View v, bool whole, bool hidden) { return btn->getView() == v && q.showFullKick.load() == whole && q.hideKick.load() == hidden; };
                     if (mbOn) dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(2); // the high band holds hardly any of the kick
-                    bool ok = is(View::shown, false, false);
+                    bool ok = is(mbOn ? View::whole : View::shown, true, false);
                     shot("0");
                     btn->triggerClick(); settle(*qe, 150);
                     if (mbOn)
                     {
-                        ok = ok && is(View::whole, true, false);
-                        shot("1_whole");
+                        ok = ok && is(View::shown, false, false);
+                        shot("1_band");
                         btn->triggerClick(); settle(*qe, 150);
                     }
-                    ok = ok && is(View::hidden, mbOn, true);
+                    ok = ok && is(View::hidden, ! mbOn, true);
                     shot("2_hidden");
                     btn->triggerClick(); settle(*qe, 150);
-                    ok = ok && is(View::shown, false, false);
+                    ok = ok && is(mbOn ? View::whole : View::shown, true, false);
                     if (mbOn) dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(0); // the checks below work on the low band
                     settle(*qe, 300);
                     std::printf("kick view button, %s: goes through its views %s\n", tab.toRawUTF8(), ok ? "ok" : "FAILED");

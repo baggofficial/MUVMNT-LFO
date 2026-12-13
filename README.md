@@ -157,7 +157,7 @@ Double-click to add a point and drag to shape the curve. Open a section below fo
 | Playhead button (top bar) | Hide / show the line that moves across the graph |
 | **+** button (top bar) | Show the kick and the output added together |
 | Two-waves button (top bar) | Turn the red cancellation warning on or off |
-| Kick-wave button (top bar) | How the sidechain kick is drawn: in Multiband the selected band's part, the whole kick or hidden; in Full Band shown or hidden |
+| Kick-wave button (top bar) | How the sidechain kick is drawn: in Multiband the whole kick (default), the selected band's part, or hidden; in Full Band shown or hidden |
 | **Full Band / Multiband** | One curve for the whole sound, or one per band |
 | Click the end-of-cycle meter | Show or hide the end-zone bar |
 | Small knobs under the meters | Input / output gain; double-click, Ctrl/Cmd-click or Alt-click resets to 0 dB, right-click for options |
@@ -230,7 +230,7 @@ It stays fully ducked for the first 30 ms of the hit, and after that the curve o
 <summary><b>Waveforms, meters and gain</b></summary>
 
 - **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Audio view** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
-- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud (each measured against its own peak), the stretch is **hatched**. In Multiband each band is compared with the matching part of the kick. The kick button in the top bar can draw the whole kick instead (which changes only the outline) or hide it, and hiding it also hides the gold hatching. The outline fades out where the kick is silent.
+- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud (each measured against its own peak), the stretch is **hatched**. In Multiband each band is compared with the matching part of the kick. The outline is the whole kick, as it really is; the kick button in the top bar can draw only the band's part instead (this changes only the outline). The band's part is filtered for the picture with no delay or phase shift, which a live filter cannot do, so it lines up with the real kick, as do the gold hatching and Auto Curve; a sharp hit still spreads a little to both sides of itself or hide it, and hiding it also hides the gold hatching. The outline fades out where the kick is silent.
 - **Red hatching (cancelling):** off until you switch on the phase warning button. It marks where adding the kick to the output makes the sum at least 2 dB weaker than the louder of the two alone, so polarity, timing and phase count. Red replaces gold. In Multiband it compares the whole output with the whole kick, so it can come from a band other than the one shown.
 - **Kick + output:** the **+** button shows the output and the sidechain added together, as mono, as they reach the plugin (in Multiband, the whole output and the whole kick). Red lines above and below the graph mark where the sum goes past full scale. That doesn't necessarily mean your final mix clips.
 - **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
@@ -411,7 +411,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **570 audio checks:** null and silence, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectra and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), the kick-start guarantee, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **573 audio checks:** null and silence, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectra and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), the kick-start guarantee, bypass, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |

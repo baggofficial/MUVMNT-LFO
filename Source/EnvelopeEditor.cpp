@@ -892,6 +892,7 @@ void EnvelopeEditor::paint(juce::Graphics& g)
 
     const auto unscale = juce::AffineTransform::scale(1.f / scale);
     g.drawImageTransformed(gridImg, unscale);
+    if (slot > 0) proc.refreshBandKick();   // the band's part of the kick, filtered without delay
     drawWaveforms(g);
     g.setColour(juce::Colours::black); // drawImage uses the current colour's alpha as the image's opacity: the scope must not dim the curve
     if (! proc.hideCurve.load()) g.drawImageTransformed(curveImg, unscale); // (still rendered: it works out the gain the waveform uses)

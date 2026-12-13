@@ -1892,6 +1892,23 @@ static void testCurveFromKick()
         k.r.p.editorOpen.store(true);
         k.play(beat * 4.0);
         const auto before = curves(k.r.p);
+        k.r.p.refreshBandKick();
+        {   // the band's part has no delay: slid against the whole kick, the low band matches it best where it is
+            auto miss = [&](int shift) {
+                double sum = 0.0;
+                for (int i = 8; i < FreeLfoProcessor::waveBins - 8; ++i)
+                    for (const auto* pair : { &k.r.p.bandScMax, &k.r.p.bandScMin })
+                    {
+                        const auto& full = pair == &k.r.p.bandScMax ? k.r.p.fullScMax : k.r.p.fullScMin;
+                        const double d = (*pair)[0][(size_t) (i + shift)].load() - full[0][(size_t) i].load();
+                        sum += d * d;
+                    }
+                return sum;
+            };
+            int best = 0;
+            for (int shift = -8; shift <= 8; ++shift) if (miss(shift) < miss(best)) best = shift;
+            check(best == 0, fmt("multiband %s: the low band's picture of the kick is not late", engine > 0.5f ? "Dynamic EQ" : "Crossover"), fmt("best fit %d slices off", best));
+        }
         {   // the "whole kick" view: unfiltered in every band, while each band's own part stays filtered
             auto loudest = [](const auto& mx) { float m = 0.f; for (auto& v : mx) m = std::max(m, v.load()); return m; };
             const float whole = loudest(k.r.p.fullScMax[2]);
@@ -2192,19 +2209,19 @@ static void testScopeFreeze()
     section("11f. Graph held while the DAW is stopped");
     {
         Rig a, b;
-        a.p.showFullKick.store(true);
+        a.p.showFullKick.store(false);
         a.p.hideKick.store(true);
         a.p.hidePlayhead.store(true);
         juce::MemoryBlock saved;
         a.p.getStateInformation(saved);
         b.p.setStateInformation(saved.getData(), (int) saved.getSize());
-        const bool on = b.p.showFullKick.load() && b.p.hideKick.load() && b.p.hidePlayhead.load();
-        a.p.showFullKick.store(false);
+        const bool on = ! b.p.showFullKick.load() && b.p.hideKick.load() && b.p.hidePlayhead.load();
+        a.p.showFullKick.store(true);
         a.p.hideKick.store(false);
         a.p.hidePlayhead.store(false);
         a.p.getStateInformation(saved);
         b.p.setStateInformation(saved.getData(), (int) saved.getSize());
-        check(on && ! b.p.showFullKick.load() && ! b.p.hideKick.load() && ! b.p.hidePlayhead.load(),
+        check(on && b.p.showFullKick.load() && ! b.p.hideKick.load() && ! b.p.hidePlayhead.load(),
               "how the kick is drawn (whole, hidden) and the hidden playhead are saved with the project");
     }
     const Sig tone = [] { Sig s(48000); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.5f * (float) std::sin(0.05 * (double) i); return s; }();
@@ -2981,6 +2998,23 @@ static void testNewFeaturesRobust()
     }
 }
 
+static void testZeroPhase()
+{
+    section("19. Band pictures of the kick: filtered with no delay");
+    Splitter split; split.set(200.0, 48000.0, Slope::dB24);
+    std::vector<std::complex<double>> x(8192), y;
+    x[4000] = 1.0;
+    zerophase::fft(x, false);
+    zerophase::apply(x, 48000.0, [&](double hz) { return split.lowMagnitude(hz, 48000.0); }, y);
+    int peak = 0;
+    for (int i = 0; i < 8192; ++i) if (y[(size_t) i].real() > y[(size_t) peak].real()) peak = i;
+    double uneven = 0.0, dc = 0.0;
+    for (int i = 1; i < 2000; ++i) uneven = std::max(uneven, std::fabs(y[(size_t) (4000 + i)].real() - y[(size_t) (4000 - i)].real()));
+    for (const auto& v : y) dc += v.real();
+    check(peak == 4000 && uneven < 1e-9 && std::fabs(dc - 1.0) < 1e-9, "a click stays where it was, spread evenly to both sides, at the same level for the lows",
+          fmt("peak at %d, uneven by %.2g, level %.4f", peak, uneven, dc));
+}
+
 static void testPolarityTip()
 {
     section("11i. Maximize: the polarity tip");
@@ -3057,6 +3091,7 @@ int main()
     testSpectraAndAdaptive();
     testKickOverlap();
     testNewFeaturesRobust();
+    testZeroPhase();
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

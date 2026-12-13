@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include "ZeroPhase.h"
 #include "Envelope.h"
 #include "Crossover.h"
 #include "DynamicEq.h"
@@ -148,11 +149,14 @@ public:
     std::array<std::array<std::atomic<float>, waveBins * headroom::values>, olderCycles + 1> headroomData {};
     // Multiband: the sidechain signal split by a copy of the crossover, so each band can be compared with the same part of it.
     std::array<std::array<std::atomic<float>, waveBins>, 3> bandScMin {}, bandScMax {};
+    // These are filled on the message thread by refreshBandKick(), from the raw kick the audio thread keeps: each band is filtered
+    // with no delay or phase shift (ZeroPhase.h), so it sits where the real kick is. The audio's filters are untouched.
+    void refreshBandKick();
     // ... and the sidechain signal unsplit, folded onto each band's cycle: the "whole kick" view in Multiband. Display only;
     // Auto Curve and the overlap marker keep working from each band's own part. Always recorded alongside, so switching
     // views also works on a held graph.
     std::array<std::array<std::atomic<float>, waveBins>, 3> fullScMin {}, fullScMax {};
-    std::atomic<bool> showFullKick { false };   // Multiband: the whole kick instead of the band's part; saved with the project
+    std::atomic<bool> showFullKick { true };    // Multiband: the kick as it really is (default), or only the band's filtered part; saved with the project
     std::atomic<bool> hideKick { false };       // the kick is not drawn at all, in either tab; saved with the project
     std::atomic<bool> hidePlayhead { false };   // the line sweeping across the graph is not drawn; saved with the project
     // The plugin's finished output plus the sidechain signal, added sample by sample (both as mono) and folded onto each
@@ -409,8 +413,15 @@ private:
 
     std::atomic<float>* pSoloBand[3] = { nullptr, nullptr, nullptr };
     Crossover crossover;
-    DynamicEq dynEq, scDynEq;   // the zero-latency alternative to the crossover (and its copy for the sidechain display)
-    Crossover scCrossover;   // the same split for the sidechain signal (display only, runs while the editor is open)
+    DynamicEq dynEq;            // the zero-latency alternative to the crossover
+    // the sidechain as it is, for the band pictures: a ring the audio thread writes while the editor is open, and per band and
+    // slice the stretch of it (from, to) that the slice covers
+    static constexpr int kickRingSize = 1 << 19;   // 2 MB: 10 s at 48 kHz; the editor keeps up long before that
+    std::unique_ptr<std::atomic<float>[]> kickRing { new std::atomic<float>[kickRingSize] {} };
+    long long kickPos = 0;                          // audio thread: samples written so far
+    std::atomic<long long> kickWritten { 0 };       // ... published once per block
+    long long kickDone = 0;                         // message thread: how far refreshBandKick() has got
+    std::array<std::array<std::atomic<long long>, waveBins>, 3> kickFrom {}, kickTo {};
     // The Linear phase type: the bands come out linCrossover.latency() samples late, so while it runs everything else
     // (the bypassed sound, the sidechain for the displays, the LFO's place in the song) is delayed by the same amount.
     LinearPhaseCrossover linCrossover;

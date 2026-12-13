@@ -115,9 +115,9 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     kickViewBtn.onClick = [this] {
         using View = KickViewButton::View;
         const auto now = kickViewBtn.getView();
-        // Multiband goes band's part -> whole -> hidden. Full Band only shows or hides, and leaves Multiband's choice alone
-        if (now == View::hidden) { proc.hideKick.store(false); if (multibandOn()) proc.showFullKick.store(false); }
-        else if (multibandOn() && now == View::shown) proc.showFullKick.store(true);
+        // Multiband goes whole -> band's part -> hidden. Full Band only shows or hides, and leaves Multiband's choice alone
+        if (now == View::hidden) { proc.hideKick.store(false); if (multibandOn()) proc.showFullKick.store(true); }
+        else if (multibandOn() && now == View::whole) proc.showFullKick.store(false);
         else proc.hideKick.store(true);
         syncViewButtons();
         repaint();
