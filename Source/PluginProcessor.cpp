@@ -97,11 +97,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
                                                 NormalisableRange<float>(0.f, 1.f, 0.001f), 0.f));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID { "ringSmooth", 1 }, "Ring Mod Smooth",
                                                 NormalisableRange<float>(0.f, 1.f, 0.001f), 0.5f));
+    // Length: how long after each kick Ring mod works; the top of the range (the default) is "for as long as the kick rings"
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "ringLen", 1 }, "Ring Mod Length",
+                                                NormalisableRange<float>(30.f, 500.f, 1.f, 0.6f), 500.f,
+                                                AudioParameterFloatAttributes().withLabel("ms")));
+    // Sensitivity: how loud the kick has to be to duck fully; 50 % is as before
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "ringSens", 1 }, "Ring Mod Sensitivity",
+                                                NormalisableRange<float>(0.f, 1.f, 0.001f), 0.5f));
 
     l.add(std::make_unique<AudioParameterBool>(ParameterID { "adaptive", 1 }, "Adaptive Align", false));
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "spectraAmt", 1 }, "Spectra Amount",
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "spectraAmt", 1 }, "Spectral Duck Amount",
                                                 NormalisableRange<float>(0.f, 1.f, 0.001f), 0.f));
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "spectraLen", 1 }, "Spectra Length",
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "spectraLen", 1 }, "Spectral Duck Length",
                                                 NormalisableRange<float>(30.f, 500.f, 1.f, 0.6f), 150.f,
                                                 AudioParameterFloatAttributes().withLabel("ms")));
 
@@ -195,6 +202,8 @@ FreeLfoProcessor::FreeLfoProcessor()
     pAlignMs = apvts.getRawParameterValue("alignMs");
     pRingAmt = apvts.getRawParameterValue("ringAmt");
     pRingSmooth = apvts.getRawParameterValue("ringSmooth");
+    pRingLen = apvts.getRawParameterValue("ringLen");
+    pRingSens = apvts.getRawParameterValue("ringSens");
     pAdaptive = apvts.getRawParameterValue("adaptive");
     pSpectraAmt = apvts.getRawParameterValue("spectraAmt");
     pSpectraLen = apvts.getRawParameterValue("spectraLen");
@@ -288,7 +297,11 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     }
     dryScratch.setSize(2, juce::jmax(samplesPerBlock, 8192));
     for (auto& list : mixBins) list.assign((size_t) juce::jmax(samplesPerBlock, 8192), 0);
+    spectraTrace.assign(mixBins[0].size(), 0.f);
+    ringTrace.assign(mixBins[0].size(), 1.f);
+    clearEffectPictures();
     for (auto& v : mixLastBin) v = -1;
+    dryOnly = false;
     bypassMix = pBypass != nullptr && pBypass->load() > 0.5f ? 1.f : 0.f;
     zcrCoef = 1.f - std::exp(-1.f / (0.025f * (float) sampleRate));
     zcrSmooth = zcEnv = 0.f; zcState = 0;
@@ -300,7 +313,11 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (auto& h : waveHue) h.store(-1.f, std::memory_order_relaxed);
     freePhase = 0.0;
     smoothedGain = 1.f;
-    for (auto& sl : slots) sl.audioVersion = -1;
+    for (auto& sl : slots)
+    {
+        sl.audioVersion = -1;
+        sl.pinned.points.reserve(Envelope::loadCap);
+    }
     crossover.prepare(sampleRate);
     linCrossover.prepare(sampleRate);
     trigDet.prepare(sampleRate);
@@ -316,36 +333,49 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     capKick.assign(capSound.size(), 0.f);
     capState.store(alignIdle); capPos.store(0);
     ringEnv = 0.f; ringAmtPrev = 0.f;
+    ringDet.prepare(sampleRate);
+    ringDet.setThresholdDb(-36.0);
+    ringDet.setHoldMs(60.0);
+    ringDet.setFullBand(true);   // the window must open on the first rise of the kick, not after a low-pass has let it through
+    ringAge = 1 << 30;
     spectra.prepare(sampleRate); spectraAmtPrev = 0.f;
     {
-        const int window = (int) std::ceil(adaptWindow * sampleRate) + 16;
-        adaptRingSound.assign((size_t) std::ceil(0.45 * sampleRate), 0.f);
+        adaptStep = juce::jmax(1, juce::roundToInt(sampleRate / 6000.0));
+        adaptLowA = 1.0 - std::exp(-juce::MathConstants<double>::twoPi * 150.0 / sampleRate);
+        for (auto& z : adaptLow) z = 0.0;
+        adaptRingSound.assign((size_t) std::ceil(0.45 * sampleRate / adaptStep), 0.f);
         adaptRingKick.assign(adaptRingSound.size(), 0.f);
-        adaptWinSound.assign((size_t) window, 0.f);
-        adaptWinKick.assign((size_t) window, 0.f);
-        adaptWs.reserve(window, (int) std::ceil(0.021 * sampleRate / 4.0) + 4);
+        const int window = (int) std::ceil(adaptWindow * sampleRate) / adaptStep + 8;
+        adaptWs.reserve(window * 4, (int) std::ceil(0.021 * sampleRate / adaptStep) + 4);
         adaptDet.prepare(sampleRate);
         adaptWasOn = false; adaptHave = false; adaptQueueCount = 0; adaptPendingCount = 0;
-        adaptWritten = 0; streamPos = 0;
+        streamPos = 0; adaptReadMs.store(-1.f);
     }
     scTrigDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     scDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     setLatencySamples(wantedLatency());
     dynEq.reset();
-    kickPos = 0; kickWritten.store(0); kickDone = 0;
+    kickPos = 0; kickWritten.store(0); kickDone = {};
     for (int b = 0; b < 3; ++b)
         for (int i = 0; i < waveBins; ++i) { kickFrom[(size_t) b][(size_t) i].store(0); kickTo[(size_t) b][(size_t) i].store(0); }
     for (int b = 0; b < 3; ++b) { bandFreePhase[b] = 0.0; bandSmoothed[b] = 1.f; bandLastBin[b] = -1; laneSigValid[b] = false; laneDeclick[b] = 0; gate[b] = 1.f; }
     structureInit = false; fadeOutLeft = fadeInLeft = 0;
     singleSigValid = false; singleDeclick = 0;
-    expectedPpqValid = false; fcLowS = fcHighS = -1.0;
+    expectedPpqValid = false; fcLowS = fcHighS = -1.0; glideProgress = 0;
 }
 
 Envelope FreeLfoProcessor::getEnvelope(int slot) const
 {
     const auto& sl = slots[juce::jlimit(0, numSlots - 1, slot)];
     const juce::SpinLock::ScopedLockType lock(sl.lock);
-    return sl.env;
+    auto copy = sl.env;
+    if (const float x = kickPosition(juce::jlimit(0, numSlots - 1, slot)); x >= 0.f)
+        if (auto it = std::find_if(copy.points.begin(), copy.points.end(), [](const EnvPoint& q) { return q.kick; }); it != copy.points.end() && it->x != x)
+        {
+            it->x = x;
+            copy.normalize();
+        }
+    return copy;
 }
 
 void FreeLfoProcessor::setEnvelope(const Envelope& e, int slot)
@@ -355,6 +385,7 @@ void FreeLfoProcessor::setEnvelope(const Envelope& e, int slot)
     copy.normalize();
     const juce::SpinLock::ScopedLockType lock(sl.lock);
     sl.env = copy;
+    sl.lastPin.store(-1.f, std::memory_order_relaxed);
     sl.env.bake(sl.shared.data());
     slotHasKick[(size_t) juce::jlimit(0, numSlots - 1, slot)].store(std::any_of(sl.env.points.begin(), sl.env.points.end(), [](const EnvPoint& q) { return q.kick; }),
                                                                   std::memory_order_relaxed);
@@ -438,23 +469,84 @@ void FreeLfoProcessor::applyBandCurves(const std::array<Envelope, 3>& curves, bo
     setSwitch(apvts, "mbBands", threeBands);
 }
 
-void FreeLfoProcessor::refreshBandKick()
+void FreeLfoProcessor::clearEffectPictures()
 {
+    for (size_t slot = 0; slot < 4; ++slot)
+        for (size_t i = 0; i < (size_t) waveBins; ++i)
+        {
+            spectraShown[slot][i].store(0.f, std::memory_order_relaxed);
+            ringLow[slot][i].store(1.f, std::memory_order_relaxed);
+            ringHigh[slot][i].store(1.f, std::memory_order_relaxed);
+        }
+}
+
+// Audio thread: folds one value per sample onto each curve's cycle, like the kick + output view. With `high`, each slice keeps
+// the lowest and the highest; without, `low` keeps the highest (the strongest cut).
+void FreeLfoProcessor::foldTrace(const std::vector<float>& trace, int n, std::array<std::array<std::atomic<float>, waveBins>, 4>& low,
+                                 std::array<std::array<std::atomic<float>, waveBins>, 4>* high, int (&last)[4], bool multiband, bool three)
+{
+    for (int lane = 0; lane < (multiband ? 3 : 1); ++lane)
+    {
+        if (multiband && ! three && lane == 1) continue;
+        const int slot = multiband ? lane + 1 : 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const int bin = mixBins[(size_t) lane][(size_t) i];
+            const bool isNew = bin != last[slot];
+            last[slot] = bin;
+            const float v = trace[(size_t) i];
+            auto& lo = low[(size_t) slot][(size_t) bin];
+            if (high == nullptr)
+            {
+                if (isNew || v > lo.load(std::memory_order_relaxed)) lo.store(v, std::memory_order_relaxed);
+                continue;
+            }
+            auto& hi = (*high)[(size_t) slot][(size_t) bin];
+            if (isNew || v < lo.load(std::memory_order_relaxed)) lo.store(v, std::memory_order_relaxed);
+            if (isNew || v > hi.load(std::memory_order_relaxed)) hi.store(v, std::memory_order_relaxed);
+        }
+    }
+}
+
+void FreeLfoProcessor::refreshBandKick(int onlyBand)
+{
+    if (onlyBand < 0)
+    {
+        for (int b = 0; b < 3; ++b) refreshBandKick(b);
+        return;
+    }
+    if (onlyBand == 1 && apvts.getRawParameterValue("mbBands")->load() <= 0.5f) return;
+    auto& done = kickDone[(size_t) onlyBand];
     const long long written = kickWritten.load(std::memory_order_acquire);
-    if (written == kickDone) return;
-    if (written < kickDone) kickDone = 0;
+    if (written < done) done = 0;
     const double sr = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
-    // the filters ring for a while either side: that much is read before the first new sample, and the newest stretch is
-    // done again next time, when what comes after it is known
-    const long long margin = juce::jmin((long long) (0.15 * sr), (long long) kickRingSize / 8);
-    const long long oldest = juce::jmax(0ll, written - kickRingSize + margin);
-    const long long validFrom = juce::jmax(oldest, kickDone - margin);
+    const auto v = [this](const char* id) { return (double) apvts.getRawParameterValue(id)->load(); };
+    const bool three = v("mbBands") > 0.5, dyn = juce::roundToInt(v("mbEngine")) == 1;
+    const double f1 = juce::jlimit(20.0, 0.45 * sr, three ? juce::jmin(1000.0, v("xLow")) : v("xLow"));
+    const double f2 = juce::jlimit(f1 * 1.2, juce::jmax(f1 * 1.2, 0.45 * sr), v("xHigh"));
+    const KickFilter key { sr, f1, f2, v("mbEngine"), v("mbBands"), v("slopeLow"), v("slopeHigh") };
+    auto& previous = kickFilter[(size_t) onlyBand];
+    if (previous != key)
+    {
+        previous = key;
+        done = 0; // the recorded kick may be frozen while the splits move
+        kickResponse[(size_t) onlyBand].clear();
+    }
+    if (written == done) return;
+    // the filters ring for a while either side (longer the lower the split): that much is read before the first new sample, and
+    // the newest stretch is done again next time, when what comes after it is known
+    const long long margin = juce::jmin((long long) (juce::jlimit(0.03, 0.15, 6.0 / f1) * sr), (long long) kickRingSize / 8);
+    const long long cycle = (long long) (bandCycleSeconds[(size_t) onlyBand].load(std::memory_order_relaxed) * sr);   // nothing older is drawn
+    const long long oldest = juce::jmax(0ll, written - juce::jmin((long long) kickRingSize - margin, cycle + 2 * margin));
+    const long long validFrom = juce::jmax(oldest, done - margin);
     const long long start = juce::jmax(juce::jmax(0ll, written - kickRingSize + 8192), validFrom - margin);
-    kickDone = written;
+    done = written;
 
     size_t size = 1;
     while (size < (size_t) (written - start + margin)) size <<= 1;   // the padding keeps the two ends from wrapping into each other
-    std::vector<std::complex<double>> spectrum(size), band;
+    // Message thread only. Reuse the FFT storage across bands and frames.
+    auto& spectrum = kickSpectrum;
+    spectrum.assign(size, {});
     for (long long i = start; i < written; ++i)
         spectrum[(size_t) (i - start)] = (double) kickRing[(size_t) (i & (kickRingSize - 1))].load(std::memory_order_relaxed);
     // Past the newest sample the signal is carried on, turned round and faded out: cutting it off there would be a step, and the
@@ -467,23 +559,29 @@ void FreeLfoProcessor::refreshBandKick()
     }
     zerophase::fft(spectrum, false);
 
-    const auto v = [this](const char* id) { return (double) apvts.getRawParameterValue(id)->load(); };
-    const bool three = v("mbBands") > 0.5, dyn = juce::roundToInt(v("mbEngine")) == 1;
-    const double f1 = juce::jlimit(20.0, 0.45 * sr, three ? juce::jmin(1000.0, v("xLow")) : v("xLow"));
-    const double f2 = juce::jlimit(f1 * 1.2, juce::jmax(f1 * 1.2, 0.45 * sr), v("xHigh"));
-    Splitter first, second;
-    first.set(f1, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(v("slopeLow"))));
-    second.set(f2, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(v("slopeHigh"))));
-
-    for (int b = 0; b < 3; ++b)
+    const int b = onlyBand;
+    auto& response = kickResponse[(size_t) b];
+    if (response.size() != size / 2 + 1)
     {
-        if (b == 1 && ! three) continue;
-        zerophase::apply(spectrum, sr, [&](double hz) {
-            if (dyn) return DynamicEq::soloMagnitude(b, hz, f1, f2, three, sr);
-            if (b == 0) return first.lowMagnitude(hz, sr);
-            if (! three) return first.highMagnitude(hz, sr);
-            return first.highMagnitude(hz, sr) * (b == 1 ? second.lowMagnitude(hz, sr) : second.highMagnitude(hz, sr));
-        }, band);
+        Splitter first, second;
+        first.set(f1, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(key[5])));
+        second.set(f2, sr, (Slope) juce::jlimit(0, numSlopes - 1, juce::roundToInt(key[6])));
+        response.resize(size / 2 + 1);
+        for (size_t k = 0; k < response.size(); ++k)
+        {
+            const double hz = (double) k * sr / (double) size;
+            double gain;
+            if (dyn) gain = DynamicEq::soloMagnitude(b, hz, f1, f2, three, sr);
+            else if (b == 0) gain = first.lowMagnitude(hz, sr);
+            else if (! three) gain = first.highMagnitude(hz, sr);
+            else gain = first.highMagnitude(hz, sr) * (b == 1 ? second.lowMagnitude(hz, sr) : second.highMagnitude(hz, sr));
+            response[k] = gain / (double) size;
+        }
+    }
+    for (size_t k = 0; k < size; ++k)
+        spectrum[k] *= response[juce::jmin(k, size - k)];
+    zerophase::fft(spectrum, true);
+    {
         for (size_t i = 0; i < (size_t) waveBins; ++i)
         {
             const long long from = kickFrom[(size_t) b][i].load(std::memory_order_relaxed), to = kickTo[(size_t) b][i].load(std::memory_order_relaxed);
@@ -491,7 +589,7 @@ void FreeLfoProcessor::refreshBandKick()
             float lo = 1e9f, hi = -1e9f;
             for (long long n = from; n < to; ++n)
             {
-                const float y = (float) band[(size_t) (n - start)].real();
+                const float y = (float) spectrum[(size_t) (n - start)].real();
                 lo = juce::jmin(lo, y); hi = juce::jmax(hi, y);
             }
             bandScMin[(size_t) b][i].store(lo, std::memory_order_relaxed);
@@ -541,7 +639,8 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
 
     const double cycle = slot > 0 ? bandCycleSeconds[(size_t) slot - 1].load() : cycleSeconds.load();
     // "Maximize" works from how the two really add up (Headroom.h)
-    std::vector<float> opening, reversedOpening;
+    std::vector<float> opening, reversedOpening, soundPower;
+    const float depth = readParam(pDepth, 1.f);
     if (slot == 0 && style == kickfit::Style::maximize)
     {
         std::vector<std::vector<float>> cycles;
@@ -551,12 +650,15 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
             for (size_t i = 0; i < data.size(); ++i) copy[i] = data[i].load(std::memory_order_relaxed);
             cycles.push_back(std::move(copy));
         }
+        soundPower.resize(waveBins);
         float kickPeak = 0.f, soundPeak = 0.f;
         for (const auto& one : cycles)
             for (int i = 0; i < waveBins; ++i)
             {
                 kickPeak = juce::jmax(kickPeak, one[(size_t) (i * headroom::values)]);
-                soundPeak = juce::jmax(soundPeak, std::sqrt(one[(size_t) (i * headroom::values + headroom::gains + 2)]));
+                const float power = one[(size_t) (i * headroom::values + headroom::gains + 2)];
+                soundPower[(size_t) i] += power;
+                soundPeak = juce::jmax(soundPeak, std::sqrt(power));
             }
         for (float v : sound) soundPeak = juce::jmax(soundPeak, v * std::abs(juce::Decibels::decibelsToGain(readParam(pOutGain, 0.f))));
         const int radius = juce::jlimit(1, waveBins / 16, (int) std::lround(0.013 / (cycle / waveBins)));
@@ -564,7 +666,6 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
         opening = headroom::allowed(cycles, waveBins, ceiling, kickPeak, radius);
         reversedOpening = headroom::allowed(cycles, waveBins, ceiling, kickPeak, radius, true);
         // the plugin's gain is 1 - depth x (1 - curve): find the curve that gives the allowed gain
-        const float depth = readParam(pDepth, 1.f);
         if (depth > 0.001f)
             for (auto* list : { &opening, &reversedOpening })
                 for (auto& g : *list) g = juce::jlimit(0.f, 1.f, 1.f - (1.f - g) / depth);
@@ -572,16 +673,22 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
 
     result = kickfit::analyse(peaks, cycle, style, sound, opening);
     if (! reversedOpening.empty() && result.status == kickfit::Status::ok && ! result.wholeCycle)
-    {   // would the other polarity open clearly further? Compare the finished curves, not the raw limits
+    {
         const auto other = kickfit::analyse(peaks, cycle, style, sound, reversedOpening);
-        if (other.status == kickfit::Status::ok)
+        if (other.status == kickfit::Status::ok && ! other.wholeCycle)
         {
-            auto openness = [](const Envelope& e) {
-                float sum = 0.f;
-                for (int i = 0; i < waveBins; ++i) sum += e.evaluate(((float) i + 0.5f) / waveBins);
-                return sum / (float) waveBins;
+            // An opening during a rest adds area to the graph but keeps no sound.
+            // Compare the energy each curve would pass at the current Depth.
+            auto retained = [&](const Envelope& e) {
+                double sum = 0.0;
+                for (int i = 0; i < waveBins; ++i)
+                {
+                    const float gain = 1.f - depth * (1.f - e.evaluate(((float) i + 0.5f) / waveBins));
+                    sum += soundPower[(size_t) i] * gain * gain;
+                }
+                return sum;
             };
-            result.flipHelps = openness(other.curve) - openness(result.curve) >= kickfit::flipWorthIt;
+            result.flipHelps = retained(other.curve) > retained(result.curve) * (1.0 + kickfit::flipWorthIt);
         }
     }
     if (result.status == kickfit::Status::ok)
@@ -641,6 +748,15 @@ void FreeLfoProcessor::syncTable(int slot)
     {
         sl.audio = sl.shared;
         sl.audioEndX = sl.sharedEndX;
+        sl.pin = -1;
+        if (hasKickPoint(slot) && sl.env.points.size() <= sl.pinned.points.capacity())
+        {
+            sl.pinned.points.assign(sl.env.points.begin(), sl.env.points.end());
+            auto& pts = sl.pinned.points;
+            for (size_t i = 1; i + 1 < pts.size(); ++i)
+                if (pts[i].kick) { sl.pin = (int) i; break; }
+            sl.valid.set();
+        }
         sl.audioVersion = v;
     }
 }
@@ -653,8 +769,8 @@ static inline float smoothStep(float y, float target, float c)
     return (next == y || std::fabs(next - target) < 1e-7f) ? target : next;
 }
 
-// Bypass: the audio passes untouched. Switching crossfades dry and processed over 10 ms, so it never clicks; while fully
-// bypassed nothing is processed (no CPU).
+// Bypass uses a 10 ms crossfade. Delay paths must keep receiving current input
+// while dry, otherwise un-bypassing plays the contents of an old delay line.
 void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;   // also covers the crossfade arithmetic below
@@ -676,7 +792,32 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     if (bypassMix >= 1.f && target >= 1.f)
     {
-        if (delayDry) for (int ch = 0; ch < nch; ++ch) mainBuf.copyFrom(ch, 0, dryScratch, ch, 0, n);
+        if (! dryOnly)
+        {
+            dryOnly = true;
+            crossover.reset();
+            dynEq.reset();
+            spectra.reset();
+            ringDet.reset();
+            ringAge = 1 << 30;
+            ringEnv = 0.f;
+            trigWasOn = false;
+            std::fill_n(trigHist, trigHistSize, 0.f);
+            for (auto& fresh : scFresh) fresh.store(0, std::memory_order_relaxed);
+        }
+        const bool keepHistory = delayDry || applied.pre > 0 || applied.linear()
+                                 || ! alignDelay.idle(readParam(pAlignMs, 0.f));
+        if (keepHistory && n <= dryScratch.getNumSamples())
+        {
+            // Advance delay lines and Linear phase partitions only. The oscillator stays paused.
+            processActive(buffer, midi);
+            for (int ch = 0; ch < nch; ++ch) mainBuf.copyFrom(ch, 0, dryScratch, ch, 0, n);
+        }
+        else
+        {
+            preDelay.valid = scDelay.valid = scTrigDelay.valid = 0;
+            streamPos += n;
+        }
         if (editorOpen.load(std::memory_order_relaxed) && nch > 0 && n > 0)   // keep the IN / OUT meters honest
         {
             float pk = 0.f;
@@ -686,6 +827,7 @@ void FreeLfoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         }
         return;
     }
+    dryOnly = false;
     if (bypassMix <= 0.f && target <= 0.f) { processActive(buffer, midi); return; }
 
     if (n > dryScratch.getNumSamples() || nch > dryScratch.getNumChannels())   // a host block larger than promised: switch at once
@@ -723,9 +865,10 @@ void FreeLfoProcessor::DelayLine::push(const float* const* in, int channels, int
         {
             auto& d = data[ch];
             const float x = in[ch][i];
-            out[ch][i] = delay == 0 ? x : d[(size_t) r];
+            out[ch][i] = delay == 0 ? x : delay <= valid ? d[(size_t) r] : 0.f;
             d[(size_t) p] = x;
         }
+        if (valid < length) ++valid;
         if (++p == length) p = 0;
     }
     pos = p;
@@ -883,25 +1026,38 @@ bool FreeLfoProcessor::trigSample(const float* const* sc, int scChannels, int i)
     return true;
 }
 
-// Message thread. A point pinned to the kick line sits at Pre-duck over the cycle length, on every curve that has one.
-void FreeLfoProcessor::syncKickAnchors()
+// The editor and the processor read the same position. Moving a pin never
+// requires a UI callback, including when a host renders faster than real time.
+float FreeLfoProcessor::kickPosition(int slot) const
 {
-    if (! preAvailable()) return;
-    const double preSeconds = (double) readParam(pTrigPre, 0.f) * 0.001;
-    const bool multiband = pMb->load() > 0.5f;
-    for (int slot = multiband ? 1 : 0; slot < (multiband ? numSlots : 1); ++slot)
+    if (! hasKickPoint(slot)) return -1.f;
+    if (! preAvailable() || (slot > 0) != (pMb->load() > 0.5f))
+        return slots[slot].lastPin.load(std::memory_order_relaxed);
+    const double cycle = slot == 0 ? cycleSeconds.load() : bandCycleSeconds[(size_t) slot - 1].load();
+    return cycle > 1e-4 ? (float) juce::jlimit(0.002, 0.998, readParam(pTrigPre, 0.f) * 0.001 / cycle) : -1.f;
+}
+
+void FreeLfoProcessor::EnvSlot::follow(float x)
+{
+    if (pin < 0 || x < 0.f) return;
+    auto& pts = pinned.points;
+    if (pts[(size_t) pin].x == x) return;
+    pts[(size_t) pin].x = x;
+    // Only the moving point can be out of order. Keep the two endpoints fixed.
+    while (pin > 1 && pts[(size_t) pin - 1].x > x)
     {
-        if (! hasKickPoint(slot)) continue;
-        const double cycle = slot == 0 ? cycleSeconds.load(std::memory_order_relaxed) : bandCycleSeconds[(size_t) slot - 1].load(std::memory_order_relaxed);
-        if (! (cycle > 1e-4)) continue;
-        const float want = (float) juce::jlimit(0.002, 0.998, preSeconds / cycle);   // never on top of the first or last point
-        Envelope e = getEnvelope(slot);
-        auto it = std::find_if(e.points.begin(), e.points.end(), [](const EnvPoint& q) { return q.kick; });
-        if (it == e.points.end() || std::fabs(it->x - want) < 1e-5f) continue;
-        it->x = want;
-        e.normalize();   // sorts: the point may have passed a neighbour
-        setEnvelope(e, slot);
+        std::swap(pts[(size_t) pin - 1], pts[(size_t) pin]);
+        --pin;
     }
+    while ((size_t) pin + 2 < pts.size() && pts[(size_t) pin + 1].x < x)
+    {
+        std::swap(pts[(size_t) pin], pts[(size_t) pin + 1]);
+        ++pin;
+    }
+    const auto& penultimate = pts[pts.size() - 2];
+    audioEndX = penultimate.y > pts.back().y + 1e-4f ? penultimate.x : 1.f;
+    valid.reset();
+    lastPin.store(x, std::memory_order_relaxed);
 }
 
 void FreeLfoProcessor::trigWatch(const float* const* sc, int scChannels, int n)
@@ -952,6 +1108,7 @@ void FreeLfoProcessor::adaptFeed(const juce::AudioBuffer<float>& main, const flo
 {
     const int ring = (int) adaptRingSound.size(), channels = main.getNumChannels(), window = (int) std::ceil(adaptWindow * getSampleRate());
     if (ring == 0 || channels == 0) return;
+    long long adaptWritten = streamPos;
     adaptDet.setThresholdDb(readParam(pTrigThresh, -24.f));
     adaptDet.setHoldMs(readParam(pTrigHold, 60.f));
     for (int i = 0; i < n; ++i)
@@ -961,9 +1118,17 @@ void FreeLfoProcessor::adaptFeed(const juce::AudioBuffer<float>& main, const flo
         for (int c = 0; c < scChannels; ++c) k += sc[c][i];
         x /= (float) channels;
         if (scChannels > 0) k /= (float) scChannels;
-        const size_t at = (size_t) (adaptWritten % ring);
-        adaptRingSound[at] = x;
-        adaptRingKick[at] = k;
+        const double cleanX = std::fabs(x) < 1e9f ? (double) x : 0.0, cleanK = std::fabs(k) < 1e9f ? (double) k : 0.0;
+        adaptLow[0] += adaptLowA * (cleanX - adaptLow[0]);
+        adaptLow[1] += adaptLowA * (adaptLow[0] - adaptLow[1]);
+        adaptLow[2] += adaptLowA * (cleanK - adaptLow[2]);
+        adaptLow[3] += adaptLowA * (adaptLow[2] - adaptLow[3]);
+        if (adaptWritten % adaptStep == 0)
+        {
+            const size_t at = (size_t) ((adaptWritten / adaptStep) % ring);
+            adaptRingSound[at] = (float) adaptLow[1];
+            adaptRingKick[at] = (float) adaptLow[3];
+        }
         if (scChannels > 0 && adaptDet.process(k) && adaptQueueCount < 4) adaptQueue[adaptQueueCount++] = adaptWritten;
         ++adaptWritten;
     }
@@ -972,19 +1137,41 @@ void FreeLfoProcessor::adaptFeed(const juce::AudioBuffer<float>& main, const flo
         const long long hit = adaptQueue[0];
         for (int j = 1; j < adaptQueueCount; ++j) adaptQueue[j - 1] = adaptQueue[j];
         --adaptQueueCount;
-        if (adaptWritten - hit >= ring - 64) continue;   // too old: the ring has moved on
-        for (int j = 0; j < window; ++j)
+        if (adaptWritten - hit >= (long long) (ring - 8) * adaptStep) continue;   // too old: the ring has moved on
+        const long long first = (hit + adaptStep - 1) / adaptStep;
+        const int count = window / adaptStep;
+        adaptWs.k.resize((size_t) count);
+        adaptWs.x.resize((size_t) count);
+        for (int j = 0; j < count; ++j)
         {
-            const size_t at = (size_t) ((hit + j) % ring);
-            adaptWinSound[(size_t) j] = adaptRingSound[at];
-            adaptWinKick[(size_t) j] = adaptRingKick[at];
+            const size_t at = (size_t) ((first + j) % ring);
+            adaptWs.x[(size_t) j] = adaptRingSound[at];
+            adaptWs.k[(size_t) j] = adaptRingKick[at];
         }
-        const auto r = autoalign::analyse(adaptWs, adaptWinKick.data(), adaptWinSound.data(), window, getSampleRate());
+        const auto r = autoalign::compare(adaptWs, getSampleRate() / adaptStep);
         if (! r.valid || adaptPendingCount >= 4) continue;
         // it comes out of the delay adaptSamples() after it went in; if the block was long and that has passed, at once
         const long long due = hit + (long long) juce::roundToInt(adaptLookahead * getSampleRate());
         adaptPending[adaptPendingCount++] = { due, (float) juce::roundToInt(r.delayMs * 0.001 * getSampleRate()), r.invert };
     }
+}
+
+void FreeLfoProcessor::switchStructure(const Structure& live)
+{
+    if (live.multiband && (!applied.multiband || applied.engine != live.engine || applied.slopeLow != live.slopeLow || applied.slopeHigh != live.slopeHigh
+                           || applied.three != live.three))
+    {
+        crossover.reset();   // a different filter structure can't inherit the old state; nobody can hear it
+        linCrossover.reset();
+        dynEq.reset();
+        fcLowS = fcHighS = -1.0; glideProgress = 0;
+    }
+    if (applied.multiband != live.multiband || applied.engine != live.engine || applied.three != live.three)
+        spectra.reset();
+    applied = live;
+    singleSigValid = false;
+    for (auto& v : laneSigValid) v = false;
+    expectedPpqValid = false;
 }
 
 void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -1036,7 +1223,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         const bool adaptNow = pAdaptive != nullptr && pAdaptive->load() > 0.5f && ! liveLinear();
         if (adaptNow)
         {
-            if (! adaptWasOn) { adaptDet.reset(); adaptQueueCount = 0; adaptPendingCount = 0; adaptHave = false; }
+            if (! adaptWasOn) { adaptDet.reset(); for (auto& z : adaptLow) z = 0.0; adaptQueueCount = 0; adaptPendingCount = 0; adaptHave = false; }
             adaptFeed(mainBuf, scData, scChannels, numSamples);
         }
         adaptWasOn = adaptNow;
@@ -1044,6 +1231,23 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     // the sidechain delayed by the Linear phase latency (or by the pre-duck), fed all the time so it is ready the moment
     // that starts. The displays pair it with the audio, so it is delayed exactly as much as the audio is.
     const int preReq = preSamples();   // the pre-duck asked for, in samples
+    const int adaptReq = adaptSamples();
+    Structure live;
+    live.multiband = pMb->load() > 0.5f;
+    live.engine = juce::jlimit(0, 2, juce::roundToInt(pEngine->load()));
+    live.three = pBands->load() > 0.5f;
+    live.slopeLow = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeLow, 2.f));
+    live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
+    live.pre = live.linear() ? 0 : adaptReq > 0 ? adaptReq : preReq;
+    live.adapt = live.linear() ? 0 : adaptReq;
+    if (!structureInit) { applied = live; structureInit = true; }
+
+    // While fully dry the path is inaudible, so switches can happen at once.
+    if (dryOnly)
+    {
+        if (! (applied == live)) switchStructure(live);
+        fadeOutLeft = fadeInLeft = 0;
+    }
     bool scDelayValid = false, scTrigValid = false;
     if (scChannels > 0 && numSamples <= scDelayed.getNumSamples())
     {
@@ -1059,13 +1263,14 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         scTrigValid = true;
     }
     // Adaptive without Linear phase: the trigger listens to the sidechain as late as the audio is, less the pre-duck (the curve still starts early)
-    const int adaptReq = adaptSamples();
     if (scChannels > 0 && adaptReq > 0 && ! liveLinear() && numSamples <= scTrigDelayed.getNumSamples())
     {
         float* o[2] = { scTrigDelayed.getWritePointer(0), scTrigDelayed.getWritePointer(1) };
         scTrigDelay.push(scData, scChannels, numSamples, o, adaptReq - preReq);   // earlier than the audio by the pre-duck
         scTrigValid = true;
     }
+    if (! scDelayValid) scDelay.valid = 0;
+    if (! scTrigValid) scTrigDelay.valid = 0;
     if (scChannels > 0 && trigMonitor.load(std::memory_order_relaxed) && pTrig->load() < 0.5f) trigWatch(scData, scChannels, numSamples);
     // slices that are not being recorded right now go stale
     for (int sl = 0; sl < numSlots; ++sl)
@@ -1073,7 +1278,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
             scFresh[(size_t) sl].store(0, std::memory_order_relaxed);
 
     // peak meters and the live spectrum only run while the editor is open
-    const bool watching = editorOpen.load(std::memory_order_relaxed) && numChannels > 0;
+    const bool watching = ! dryOnly && editorOpen.load(std::memory_order_relaxed) && numChannels > 0;
     auto meterUpdate = [&](std::atomic<float>& m, float peak) {
         const float fall = std::pow(10.f, -80.f * ((float) numSamples / (float) sr) / 20.f);   // 80 dB per second: follows loud, pumping material
         m.store(juce::jmax(m.load(std::memory_order_relaxed) * fall, peak), std::memory_order_relaxed);
@@ -1116,16 +1321,6 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     hostBpm.store(host.bpm, std::memory_order_relaxed);
     playJustStarted = host.playing && host.havePpq && !hostWasPlaying;
     hostWasPlaying = host.playing;
-
-    Structure live;
-    live.multiband = pMb->load() > 0.5f;
-    live.engine = juce::jlimit(0, 2, juce::roundToInt(pEngine->load()));
-    live.three = pBands->load() > 0.5f;
-    live.slopeLow = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeLow, 2.f));
-    live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
-    live.pre = live.linear() ? 0 : adaptReq > 0 ? adaptReq : preReq;
-    live.adapt = live.linear() ? 0 : adaptReq;
-    if (!structureInit) { applied = live; structureInit = true; }
 
     if (host.playing) scopeRun = editorOpen.load(std::memory_order_relaxed) ? (live.multiband ? 1 : 0) : -1;
 
@@ -1175,6 +1370,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
             float* ptr[2] = { view.getWritePointer(0), numChannels > 1 ? view.getWritePointer(1) : view.getWritePointer(0) };
             preDelay.push(ptr, juce::jmin(2, numChannels), seg, ptr, applied.pre);
         }
+        else preDelay.valid = 0;
 
         // Align: the sound is held back against the kick (the curve and the sidechain keep their timing). With Adaptive on, each
         // kick's own measurement takes over (crossfaded in as the kick comes out), and the line is fed all the time.
@@ -1211,39 +1407,54 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
         }
 
         scopeHold = ! host.playing && scopeRun == (applied.multiband ? 1 : 0);
-        recordMix = ! scopeHold && scChannels > 0 && editorOpen.load(std::memory_order_relaxed) && seg <= (int) mixBins[0].size();
+        recordMix = ! dryOnly && ! scopeHold && scChannels > 0 && editorOpen.load(std::memory_order_relaxed) && seg <= (int) mixBins[0].size();
         if (! recordMix)
             for (auto& v : mixLastBin) v = -1;
+
+        if (dryOnly)
+        {
+            if (applied.linear())
+            {
+                // Advance the same partitioned filters even if playback started in bypass.
+                const float low = readParam(pXLow, 200.f);
+                linCrossover.setTarget(applied.three ? juce::jmin(low, 1000.f) : low, readParam(pXHigh, 2500.f),
+                                       (Slope) applied.slopeLow, (Slope) applied.slopeHigh, applied.three);
+                for (int i = 0; i < seg; ++i)
+                {
+                    double xs[LinearPhaseCrossover::channels] {}, bands[LinearPhaseCrossover::channels][3];
+                    for (int ch = 0; ch < numChannels; ++ch)
+                    {
+                        const float x = view.getReadPointer(ch)[i];
+                        if (std::fabs(x) < 1e9f) xs[ch] = x;
+                    }
+                    linCrossover.process(xs, bands);
+                }
+            }
+            pos += seg;
+            continue;
+        }
+
+        // A stateful filter after a closed envelope can return old bass under
+        // the kick. Run the cut inside the gain paths, even for Linear phase.
+        const float amount = scChannels > 0 ? juce::jlimit(0.f, 1.f, readParam(pSpectraAmt, 0.f)) : 0.f;
+        spectralOn = scChannels > 0 && (amount > 0.0005f || spectraAmtPrev > 0.0005f);
+        drawSpectral = spectralOn && recordMix && effectPanelOpen.load(std::memory_order_relaxed);
+        if (spectralOn)
+        {
+            spectraStep = (amount - spectraAmtPrev) / (float) seg;
+            spectraLength = juce::roundToInt(readParam(pSpectraLen, 150.f) * 0.001 * sr);
+        }
 
         if (applied.multiband && applied.engine == engineDynamicEq) processMultiband<true>(view, h, scAt, scChannels);
         else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels, applied.linear());
         else processSingle(view, h, midi, pos, scAt, scChannels);
 
+        if (drawSpectral) foldTrace(spectraTrace, seg, spectraShown, nullptr, spectraLastBin, applied.multiband, applied.three);
+        if (amount <= 0.0005f && (spectralOn || spectraAmtPrev > 0.f)) spectra.reset();
+        spectraAmtPrev = amount;
+
         if (g0 != 1.f || g1 != 1.f)
             for (int ch = 0; ch < numChannels; ++ch) view.applyGainRamp(ch, 0, seg, g0, g1);
-
-        // Spectra: the sound is cut only in the frequencies the kick has (see Spectra.h). Off (0) it costs nothing.
-        {
-            const float amount = juce::jlimit(0.f, 1.f, readParam(pSpectraAmt, 0.f));
-            if (scChannels > 0 && (amount > 0.0005f || spectraAmtPrev > 0.0005f))
-            {
-                const float step = (amount - spectraAmtPrev) / (float) seg;
-                float a = spectraAmtPrev;
-                const int spectraLen = juce::roundToInt(readParam(pSpectraLen, 150.f) * 0.001 * sr);
-                float* d0 = view.getWritePointer(0);
-                float* d1 = numChannels > 1 ? view.getWritePointer(1) : d0;
-                for (int i = 0; i < seg; ++i)
-                {
-                    a += step;
-                    float k = 0.f;
-                    for (int c = 0; c < scChannels; ++c) k += scAt[c][i];
-                    float* px[2] = { d0 + i, d1 + i };
-                    spectra.tick(px, juce::jmin(2, numChannels), k / (float) scChannels, a, spectraLen);
-                }
-                spectraAmtPrev = amount;
-            }
-            else if (spectraAmtPrev != 0.f || amount != 0.f) { spectra.reset(); spectraAmtPrev = scChannels > 0 ? amount : 0.f; }
-        }
 
         // Ring mod: the sound is multiplied by (1 - amount x the kick), sample by sample. Off (0) it costs nothing.
         {
@@ -1255,19 +1466,32 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
                 const float coefDown = smooth <= 0.001f ? 1.f : 1.f - std::exp(-1.f / (smooth * 0.04f * (float) sr));
                 const float step = (ringAmt - ringAmtPrev) / (float) seg;
                 float a = ringAmtPrev;
+                // Sensitivity scales the kick before it is compared with full scale (50 %: as it is, 0 / 100 %: an eighth / eight times)
+                const float sens = std::pow(2.f, (juce::jlimit(0.f, 1.f, readParam(pRingSens, 0.5f)) - 0.5f) * 6.f);
+                // Length: full for the first half, a raised-cosine fade over the second, nothing after (the top of the range: no limit)
+                const float lengthMs = readParam(pRingLen, 500.f);
+                const bool limited = lengthMs < 499.5f;
+                const int length = juce::roundToInt(lengthMs * 0.001f * (float) sr), half = juce::jmax(1, length / 2);
+                const bool show = recordMix && effectPanelOpen.load(std::memory_order_relaxed);
                 for (int i = 0; i < seg; ++i)
                 {
                     a += step;
                     float k = 0.f;
                     for (int c = 0; c < scChannels; ++c) k += scAt[c][i];
-                    const float level = juce::jmin(1.f, std::fabs(k / (float) scChannels) * (1.f + 3.f * a));   // at 100 %, a quarter of full scale is enough to cancel the sound
+                    const float level = juce::jmin(1.f, std::fabs(k / (float) scChannels) * (1.f + 3.f * a) * sens);   // at 100 % amount and 50 % sensitivity, a quarter of full scale cancels the sound
+                    if (ringDet.process((double) (k / (float) scChannels))) ringAge = 0;
+                    else if (ringAge < (1 << 30)) ++ringAge;
+                    const float window = ! limited || ringAge < half ? 1.f : ringAge >= length ? 0.f
+                                       : 0.5f * (1.f + std::cos(juce::MathConstants<float>::pi * (float) (ringAge - half) / (float) half));
                     ringEnv += (level > ringEnv ? coefUp : coefDown) * (level - ringEnv);
-                    const float g = 1.f - a * ringEnv;
+                    const float g = 1.f - a * ringEnv * window;
                     for (int ch = 0; ch < numChannels; ++ch) view.getWritePointer(ch)[i] *= g;
+                    if (show) ringTrace[(size_t) i] = g;
                 }
+                if (show) foldTrace(ringTrace, seg, ringLow, &ringHigh, ringLastBin, applied.multiband, applied.three);
                 ringAmtPrev = ringAmt;
             }
-            else { ringEnv = 0.f; ringAmtPrev = scChannels > 0 ? ringAmt : 0.f; }
+            else { ringEnv = 0.f; ringDet.reset(); ringAge = 1 << 30; ringAmtPrev = scChannels > 0 ? ringAmt : 0.f; }
         }
 
         // OUT trim, ahead of the clipper so the clipper's 0 dB ceiling still holds
@@ -1295,18 +1519,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
             fadeOutLeft -= seg;
             if (fadeOutLeft == 0) // silent now: switch paths
             {
-                if (live.multiband && (!applied.multiband || applied.engine != live.engine || applied.slopeLow != live.slopeLow || applied.slopeHigh != live.slopeHigh
-                                       || applied.three != live.three))
-                {
-                    crossover.reset();   // a different filter structure can't inherit the old state; nobody can hear it
-                    linCrossover.reset();
-                    dynEq.reset();
-                    fcLowS = fcHighS = -1.0;
-                }
-                applied = live;
-                singleSigValid = false;
-                for (auto& v : laneSigValid) v = false;
-                expectedPpqValid = false;
+                switchStructure(live);
                 fadeInLeft = fadeN;
             }
         }
@@ -1332,6 +1545,7 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     streamPos += numSamples;
+    if (dryOnly) return;
     uiPhaseTimeMs.store(juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
     scopeFrozen.store(scopeHold, std::memory_order_release);
     blockCounter.fetch_add(1, std::memory_order_relaxed);
@@ -1388,8 +1602,6 @@ void FreeLfoProcessor::foldCombined(const juce::AudioBuffer<float>& out, const f
 void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const HostInfo& h, const juce::MidiBuffer& midi, int midiOffset,
                                      const float* const* scData, int scChannels)
 {
-    const auto& audioTable = slots[0].audio;
-    const double trigEnd = juce::jlimit(0.0, 1.0, (double) slots[0].audioEndX);   // how far into the curve the trigger's one-shot plays
     const int numSamples = mainBuf.getNumSamples();
     const int numChannels = mainBuf.getNumChannels();
     if (numSamples == 0) return;
@@ -1425,6 +1637,8 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
     int lastRetrig = -1;
 
     cycleSeconds.store(syncMode ? beats * 60.0 / juce::jmax(1.0, bpm) : 1.0 / juce::jmax(0.001, hz), std::memory_order_relaxed);
+    if (slots[0].pin >= 0) slots[0].follow(kickPosition(0));
+    const double trigEnd = slots[0].audioEndX;
     const double freeInc = (syncMode ? (bpm / 60.0) / beats : hz) / sr;
     const bool useHost = syncMode && h.playing && h.havePpq && !trigOn;
     const double ppqPerSample = bpm / 60.0 / sr;
@@ -1484,11 +1698,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
                 p = fract(offset + std::min(trigPos[0], trigEnd));
             }
 
-            const double pos = p * Envelope::tableSize;
-            const int ti = (int) pos;
-            const float frac = (float) (pos - ti);
-            const float v = audioTable[(size_t) ti] + (audioTable[(size_t) ti + 1] - audioTable[(size_t) ti]) * frac;
-
+            const float v = slots[0].lookup(p);
             const float target = 1.f - depth * (1.f - v);
             if (snapToCurve && start + i == 0) { smoothedGain = target; declickLeft = 0; }
             // the extra smoothing eases out over the declick period, so it never ends with a step
@@ -1578,6 +1788,17 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             }
         }
 
+        if (spectralOn)
+            for (int i = start; i < start + n; ++i)
+            {
+                spectralSample(scData, scChannels, i);
+                for (int ch = 0; ch < numChannels; ++ch)
+                {
+                    float& x = mainBuf.getWritePointer(ch)[i];
+                    x = (float) spectra.process(ch, x);
+                }
+            }
+
         // pass 3: apply the gain, vectorised, per channel
         for (int ch = 0; ch < numChannels; ++ch)
             juce::FloatVectorOperations::multiply(mainBuf.getWritePointer(ch) + start, gain, n);
@@ -1663,7 +1884,6 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const int trigFastLen = (int) (0.005 * sr);
     const float trigFastCoef = std::exp(-1.f / (0.0003f * (float) sr));
     double trigEnd[3];
-    for (int b = 0; b < 3; ++b) trigEnd[b] = juce::jlimit(0.0, 1.0, (double) slots[b + 1].audioEndX);
     const bool relocated = anyHost && expectedPpqValid && std::fabs(ppq - expectedPpq) > 5e-4;
     const bool snapToCurve = anyHost && playJustStarted;
     if (anyHost) playJustStarted = false;
@@ -1694,6 +1914,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         bandCycleSeconds[(size_t) b].store(syncMode ? beats * 60.0 / juce::jmax(1.0, bpm) : 1.0 / juce::jmax(0.001, hz),
                                            std::memory_order_relaxed);
 
+        if (slots[b + 1].pin >= 0) slots[b + 1].follow(kickPosition(b + 1));
+        trigEnd[b] = slots[b + 1].audioEndX;
         LaneSig cur;
         cur.division = readParam(rate.division, 5.f); cur.depth = L.depth; cur.offset = (float) off;
         cur.dotted = rate.dotted->load() > 0.5f; cur.triplet = rate.triplet->load() > 0.5f;
@@ -1717,7 +1939,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
 
     for (int s = 0; s < n; ++s)
     {
-        if (s % glideStep == glideStep - 1) glide();
+        if (++glideProgress == glideStep) { glideProgress = 0; glide(); }
         const bool hit = trigOn && trigSample(trigSrc, scChannels, s);
         float g[3] = { 0.f, 0.f, 0.f };
         int bin[3] = { 0, 0, 0 };
@@ -1725,7 +1947,6 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
         {
             auto& L = lane[b];
             if (!L.active) continue;
-            const auto& table = slots[b + 1].audio;
 
             bool resting = false;
             if (trigOn)
@@ -1735,11 +1956,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 L.p = fract(L.off + std::min(trigPos[b + 1], trigEnd[b]));
             }
 
-            const double pos = L.p * Envelope::tableSize;
-            const int ti = (int) pos;
-            const float frac = (float) (pos - ti);
-            const float v = table[(size_t) ti] + (table[(size_t) ti + 1] - table[(size_t) ti]) * frac;
-
+            const float v = slots[b + 1].lookup(L.p);
             const float target = 1.f - L.depth * (1.f - v);
             if (L.snap) { bandSmoothed[b] = target; L.declick = 0; L.snap = false; }
             float c = L.coef;
@@ -1773,6 +1990,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
                 for (int ch = 0; ch < numCh; ++ch) { xs[ch] = data[ch][s]; if (!(std::fabs(xs[ch]) < 1e9)) xs[ch] = 0.0; }
                 linCrossover.process(xs, linBands);
             }
+        if (spectralOn) spectralSample(scData, scChannels, s);
         [[maybe_unused]] DynamicEq::Mix eqMix {};
         if constexpr (useDynamicEq) eqMix = DynamicEq::mix(three, g[0], g[1], g[2]);
         for (int ch = 0; ch < numCh; ++ch)
@@ -1782,12 +2000,15 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
             double bands[3];
             float o;
             if constexpr (useDynamicEq)
-                o = (float) dynEq.process(ch, x, three, eqMix, analyse ? bands : nullptr);
+                o = (float) dynEq.process(ch, spectralOn ? spectra.process(ch, x) : x, three, eqMix, analyse ? bands : nullptr);
             else
             {
                 if (linear) std::copy(linBands[ch], linBands[ch] + 3, bands);
                 else if (three) crossover.process3(ch, x, bands);
                 else crossover.process2(ch, x, bands);
+                if (spectralOn)
+                    for (int b = 0; b < 3; ++b)
+                        if (lane[b].active) bands[b] = spectra.process(2 * b + ch, bands[b]);
                 o = (float) (bands[0] * g[0] + bands[1] * g[1] + bands[2] * g[2]);
             }
             if (!(std::fabs(o) < 1e6f)) { o = 0.f; bad = true; } // the filters have gone unstable: start them afresh
@@ -1902,7 +2123,7 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
         {
             // settings added after a project was saved are missing from it: they mean their default, not "leave as it is"
             juce::StringArray missing;
-            for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "adaptive", "spectraAmt", "spectraLen", "trigFull" })
+            for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "ringLen", "ringSens", "adaptive", "spectraAmt", "spectraLen", "trigFull" })
                 if (! state.getChildWithProperty("id", id).isValid()) missing.add(id);
             apvts.replaceState(state);
             for (const auto& id : missing)

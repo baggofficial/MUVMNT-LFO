@@ -797,6 +797,8 @@ size_t EnvelopeEditor::computeKey() const
     mix((float) selected); mix((float) dragKind); mix((float) dragSeg); mix(controlsHidden ? 1.f : 0.f);
     if (slot > 0)
     {
+        for (const char* id : { "xLow", "xHigh", "slopeLow", "slopeHigh", "mbEngine" })
+            mix(proc.apvts.getRawParameterValue(id)->load());
         mix(bandVolumeGain());   // the output waveform moves with it, audio running or not
         mix(proc.apvts.getRawParameterValue("mbBands")->load());
         for (int other = 1; other <= 3; ++other)
@@ -805,6 +807,9 @@ size_t EnvelopeEditor::computeKey() const
     }
     mix(bezierMode() ? 1.f : 0.f);
     mix(proc.sidechainActive.load() ? 1.f : 0.f);
+    if (proc.effectPanelOpen.load())
+        for (const char* id : { "ringAmt", "ringSmooth", "ringLen", "ringSens", "spectraAmt", "spectraLen" }) mix(proc.apvts.getRawParameterValue(id)->load());
+    mix(proc.effectPanelOpen.load() ? 1.f : 0.f);
     mix(slot > 0 && proc.showFullKick.load() ? 1.f : 0.f);   // a held graph must redraw when the kick view is switched
     mix(proc.hideKick.load() ? 1.f : 0.f);
     mix(proc.hidePlayhead.load() ? 1.f : 0.f);
@@ -836,14 +841,16 @@ void EnvelopeEditor::animate()
     if (dragPoint < 0 && dragKind == 0 && dragSeg < 0)
     {
         const int v = proc.envelopeVersion(slot);
-        if (v != seenVersion[0] || seenSlot != slot) { env = proc.getEnvelope(slot); seenVersion[0] = v; seenSlot = slot; }
+        const float pin = proc.kickPosition(slot);
+        if (v != seenVersion[0] || seenSlot != slot || seenPin[0] != pin) { seenPin[0] = pin; env = proc.getEnvelope(slot); seenVersion[0] = v; seenSlot = slot; }
     }
     if (slot > 0)
         for (int other = 1; other <= 3; ++other)
             if (other != slot)
             {
                 const int v = proc.envelopeVersion(other);
-                if (v != seenVersion[other]) { ghost[other - 1] = proc.getEnvelope(other); seenVersion[other] = v; }
+                const float pin = proc.kickPosition(other);
+                if (v != seenVersion[other] || seenPin[other] != pin) { seenPin[other] = pin; ghost[other - 1] = proc.getEnvelope(other); seenVersion[other] = v; }
             }
 
     // Idle = no repaint: only redraw when audio is flowing or something changed. A held graph (DAW stopped) doesn't
@@ -862,6 +869,59 @@ void EnvelopeEditor::animate()
     const bool markerChanged = mk != lastMarkerShown;
     lastMarkerShown = mk;
     if (markerChanged || noteExpired || labelMoving || audioMoving || frozenChanged || positionLabels()[3] != cachedLabels || computeKey() != curveKey || cachedGrid != gridX() || cachedTheme != theme::version) repaint();
+}
+
+// What Spectral duck and Ring mod really did to the sound, slice by slice, recorded by the audio thread: shown while the Kick FX panel is
+// open, so that Length and Smooth can be set against the kick. Spectral duck is a strip near the top, as strong as the cut; Ring mod is
+// the range of its gain, on the same scale as the curve.
+void EnvelopeEditor::drawEffects(juce::Graphics& g)
+{
+    if (! proc.effectPanelOpen.load(std::memory_order_relaxed)) return;
+    constexpr int bins = FreeLfoProcessor::waveBins;
+    const auto b = plotBounds();
+    const auto at = (size_t) slot;
+    const float wide = b.getWidth() / (float) bins;
+    const auto read = [](const std::atomic<float>& v) { return juce::jlimit(0.f, 1.f, v.load(std::memory_order_relaxed)); };
+
+    if (proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0005f)
+    {
+        const auto colour = theme::ringInk();
+        juce::Path area, low;
+        for (int i = 0; i < bins; ++i)
+        {
+            const auto p = toScreen(((float) i + 0.5f) / bins, read(proc.ringHigh[at][(size_t) i]));
+            if (i == 0) area.startNewSubPath(p); else area.lineTo(p);
+        }
+        for (int i = bins - 1; i >= 0; --i) area.lineTo(toScreen(((float) i + 0.5f) / bins, read(proc.ringLow[at][(size_t) i])));
+        area.closeSubPath();
+        for (int i = 0; i < bins; ++i)
+        {
+            const auto p = toScreen(((float) i + 0.5f) / bins, read(proc.ringLow[at][(size_t) i]));
+            if (i == 0) low.startNewSubPath(p); else low.lineTo(p);
+        }
+        g.setColour(colour.withAlpha(0.22f));
+        g.fillPath(area);
+        g.setColour(colour.withAlpha(0.9f));
+        g.strokePath(low, juce::PathStrokeType(1.2f));
+        g.setFont(fonts::condBold(12.f));
+        g.drawText("RING MOD", juce::Rectangle<float>(b.getX() + 6.f, b.getBottom() - 18.f, 90.f, 14.f), juce::Justification::centredLeft, false);
+    }
+
+    if (proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0005f)
+    {
+        const auto colour = theme::spectralInk();
+        const float y = b.getY() + 32.f;
+        for (int i = 0; i < bins; ++i)
+            if (const float v = read(proc.spectraShown[at][(size_t) i]); v > 0.01f)
+            {
+                g.setColour(colour.withAlpha(0.85f * v));
+                g.fillRect(juce::Rectangle<float>(b.getX() + (float) i * wide, y, wide + 0.5f, 9.f));
+            }
+        g.setColour(colour);
+        g.setFont(fonts::condBold(12.f));
+        g.drawText("SPECTRAL DUCK " + juce::String(juce::roundToInt(proc.apvts.getRawParameterValue("spectraLen")->load())) + " ms",
+                   juce::Rectangle<float>(b.getX() + 6.f, y + 11.f, 130.f, 14.f), juce::Justification::centredLeft, false);
+    }
 }
 
 void EnvelopeEditor::paint(juce::Graphics& g)
@@ -892,11 +952,12 @@ void EnvelopeEditor::paint(juce::Graphics& g)
 
     const auto unscale = juce::AffineTransform::scale(1.f / scale);
     g.drawImageTransformed(gridImg, unscale);
-    if (slot > 0) proc.refreshBandKick();   // the band's part of the kick, filtered without delay
+    if (slot > 0) proc.refreshBandKick(slot - 1);   // the band's part of the kick, filtered without delay
     drawWaveforms(g);
     g.setColour(juce::Colours::black); // drawImage uses the current colour's alpha as the image's opacity: the scope must not dim the curve
     if (! proc.hideCurve.load()) g.drawImageTransformed(curveImg, unscale); // (still rendered: it works out the gain the waveform uses)
     drawOverEdges(g);
+    drawEffects(g);
 
     // Sidechain trigger: where the kick lands. Left of the line is the time before the kick (the pre-duck); the handle on
     // top drags it.
@@ -1216,7 +1277,7 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
     };
 
     // Double-click the kick line: pin a point to it at 0%, so the curve is at 0% exactly when the kick lands. It follows
-    // the line from then on (see FreeLfoProcessor::syncKickAnchors).
+    // the line from then on (see FreeLfoProcessor::kickPosition).
     if (hit < 0 && handle.first < 0 && onMarkerLine(e.position))
     {
         const float mk = markerX();

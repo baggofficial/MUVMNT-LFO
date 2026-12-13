@@ -744,7 +744,7 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
     setup(offset, offsetL, "Offset");
     // the grey gain line follows these knobs: redraw as soon as one moves, even when no audio is running
     for (auto* k : { &depth, &smooth, &offset }) k->onValueChange = [this] { curve.repaint(); };
-    setup(wave, waveL, "Audio view");
+    setup(wave, waveL, "Scope opacity");
     smooth.setTextValueSuffix(" ms");
 
 
@@ -767,6 +767,7 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
     addAndMakeVisible(linkBtn);
     linkA = std::make_unique<BA>(proc.apvts, "mbLink", linkBtn);
     waveA = std::make_unique<SA>(proc.apvts, "waveOpacity", wave);
+    wave.showPercent();
     wave.hostParam = proc.apvts.getParameter("waveOpacity");
 
     rebind();
@@ -850,6 +851,8 @@ void MultibandPanel::rebind()
     depthA = std::make_unique<SA>(proc.apvts, "depth" + (ld ? src : ss), depth);
     smoothA = std::make_unique<SA>(proc.apvts, "smooth" + (ls ? src : ss), smooth);
     offsetA = std::make_unique<SA>(proc.apvts, "offset" + (lo ? src : ss), offset);
+    depth.showPercent();
+    offset.showPercent();
     depth.hostParam = proc.apvts.getParameter("depth" + (ld ? src : ss));
     smooth.hostParam = proc.apvts.getParameter("smooth" + (ls ? src : ss));
     offset.hostParam = proc.apvts.getParameter("offset" + (lo ? src : ss));

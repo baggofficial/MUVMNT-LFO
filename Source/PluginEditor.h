@@ -8,7 +8,7 @@
 #include "PresetMenu.h"
 #include "TriggerPanel.h"
 #include "AlignPanel.h"
-#include "BrandMark.h"
+#include "KickFxPanel.h"
 
 class FreeLfoEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -29,7 +29,6 @@ public:
     // One step of everything that moves in the window. Normally driven by the display; public for the screenless tests.
     void animate()
     {
-        proc.syncKickAnchors();   // a point pinned to the kick line follows it (cheap: nothing to do unless one exists)
         kickSafeBtn.animate();    // the fading glow after a press (idle: one comparison)
         kickPreciseBtn.animate();
         kickMaxBtn.animate();
@@ -57,8 +56,10 @@ private:
     PresetButton presetBtn;
     TriggerKey triggerBtn { "Trigger", 3.5f, true };   // among the curve tools: opens the sidechain trigger panel
     std::unique_ptr<juce::Component> triggerPopup;
-    TriggerKey alignBtn { "Align", 3.5f, true };       // opens the Align panel: delay against the kick, ring mod
+    TriggerKey alignBtn { "Align", 3.5f, true };       // opens the Align panel: delay against the kick
     std::unique_ptr<juce::Component> alignPopup;
+    TriggerKey fxBtn { "Kick FX", 3.5f, true };        // opens the Kick FX panel: spectral duck and ring mod
+    std::unique_ptr<juce::Component> fxPopup;
     std::unique_ptr<juce::Component> presetPopup; // the open preset popup (a layer inside this window), if any
     juce::TooltipWindow tooltipWindow { this, 500 }; // the icon buttons explain themselves on hover
     juce::TextButton reset { "Reset curve" };
@@ -71,7 +72,9 @@ private:
     std::unique_ptr<juce::ParameterAttachment> clipA;
     BypassButton bypassBtn;        // top right, beside Reset
     juce::TextButton dotBtn { juce::String::fromUTF8("\xE2\x80\xA2") }, tripBtn { "3" }; // dotted / triplet, like Xfer's LFO Tool
-    BrandMark brand;               // top left
+    juce::Rectangle<int> tempoArea;
+    int bpmTenths = 0, cycleTenths = 0;
+    void updateTiming();
     std::vector<juce::Rectangle<int>> separators; // thin lines between the groups of the two bars (set by resized())
     ThemeToggle themeBtn;
     FrameRateButton fpsBtn;        // left of the light / dark button
@@ -103,11 +106,12 @@ private:
     void setMultiband(bool on);
     void timerCallback() override // automation / project load changed "mb" or the dotted / triplet switches
     {
+        updateTiming();
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
         triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
-        alignBtn.setLit(proc.apvts.getRawParameterValue("alignMs")->load() > 0.004f || proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0004f
-                         || proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0004f || proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
+        alignBtn.setLit(proc.apvts.getRawParameterValue("alignMs")->load() > 0.004f || proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
+        fxBtn.setLit(proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0004f || proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0004f);
         syncViewButtons();
         if (multibandOn() != shownMb) updateTab();
         else if (!shownMb) rate.updateText();   // cheap: only touches the label if the text really changed

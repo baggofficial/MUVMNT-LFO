@@ -3,8 +3,7 @@
 // drawing code.
 //
 // The one rule behind the colours: HUE MEANS SOMETHING. Coral, teal and blue are the low, mid and high bands, gold is
-// the sidechain kick, and the meters go green, yellow, red. Everything else (the Single curve, switches, knobs,
-// selections) is graphite and off-white, so a colour on screen is always information.
+// the kick and main dials, cyan and violet identify the Kick FX traces, and meters go green, yellow, red.
 //
 // The colours are variables that setDark() reassigns, so everything that draws with theme::xxx follows.
 #include <juce_graphics/juce_graphics.h>
@@ -97,6 +96,9 @@ namespace theme
     };
     namespace detail { inline const bool initialised = (setDark(true), true); }
 
+    inline juce::Colour spectralInk() { return juce::Colour(dark ? 0xff5fd4f0 : 0xff0b7fa3); }
+    inline juce::Colour ringInk() { return juce::Colour(dark ? 0xffc58cff : 0xff7b35c9); }
+
     // ---- frequency bands: low coral, mid teal, high blue
     inline juce::Colour bandColour(int band)
     {
@@ -137,7 +139,7 @@ namespace theme
         constexpr float border = 1.f;
         constexpr int edge = 14;             // window edge to content
         constexpr int top = 4;               // above the first bar
-        constexpr int brandBar = 28;         // first bar: brand on the left; global controls on the right
+        constexpr int globalBar = 28;         // first bar: sidechain and global controls
         constexpr int toolBar = 28;          // second bar: the LFO's setup on the left, editing tools on the right
         constexpr int barGap = 4;
         constexpr int gap = 8;               // between controls that belong together
@@ -147,8 +149,6 @@ namespace theme
     // ---- type sizes (bundled fonts; see Fonts.h)
     namespace type
     {
-        constexpr float wordmark = 19.f;
-        constexpr float descriptor = 11.f;
         constexpr float label = 12.5f;       // the names over the knobs (IBM Plex Sans Condensed)
         constexpr float control = 13.f;      // buttons, dropdowns, menus
         constexpr float value = 13.f;

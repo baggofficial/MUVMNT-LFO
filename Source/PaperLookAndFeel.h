@@ -37,52 +37,21 @@ namespace panelparts
     }
 }
 
-// The knob: a ring. A quiet track shows the whole range, a value arc fills it up to the setting, and a dot sits on the arc's
-// end. Nothing else is drawn on it; the exact value is the readout under the knob. A knob that moves in steps (Rate in
-// Sync) is a ring of separate segments instead, one per step, and the lit ones run up to the current step. `origin` is
-// where the arc starts (the start of the range, or the middle for a knob that goes both ways).
-// The arc is the band's colour on a band knob, otherwise the handle yellow (as on the curve handles), and the lit colour while it is being turned.
 namespace PaperLookAndFeelKnob
 {
-    inline void drawRing(juce::Graphics& g, juce::Point<float> c, float radius, float startAngle, float endAngle, float pos, float origin,
-                         int steps, juce::Colour ink, bool hover, bool dragging, bool lead)
+    // Small bipolar trim knobs use an arc that starts at 0 dB.
+    inline void drawTrim(juce::Graphics& g, juce::Point<float> c, float radius, float sweep, float pos, bool hover)
     {
-        const float width = (lead ? 3.f : 2.5f) + (hover || dragging ? 0.5f : 0.f);
-        const float dot = (lead ? 4.2f : radius < 16.f ? 3.f : 3.6f) + (hover || dragging ? 0.4f : 0.f);
-        const float ro = radius - juce::jmax(width * 0.5f, dot) - 0.5f;   // the dot is wider than the arc: keep it inside the bounds
-        const float angle = startAngle + pos * (endAngle - startAngle);
-        const auto stroke = juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        const auto track = hover || dragging ? theme::dialTrack.brighter(theme::dark ? 0.35f : -0.15f) : theme::dialTrack;
-        const auto value = dragging ? theme::lit : ink;
-        auto arc = [&](float a0, float a1) {
-            juce::Path path;
-            path.addCentredArc(c.x, c.y, ro, ro, 0.f, a0, a1, true);
-            return path;
-        };
-        if (steps >= 2)
-        {
-            const float gap = (width + 1.5f) / ro;
-            const float seg = ((endAngle - startAngle) - gap * (float) (steps - 1)) / (float) steps;
-            const int current = juce::jlimit(0, steps - 1, juce::roundToInt(pos * (float) (steps - 1)));
-            for (int i = 0; i < steps; ++i)
-            {
-                const float a0 = startAngle + (float) i * (seg + gap);
-                g.setColour(i <= current ? value : track);
-                g.strokePath(arc(a0 + width * 0.5f / ro, a0 + seg - width * 0.5f / ro), stroke);
-            }
-            return;
-        }
-        g.setColour(track);
-        g.strokePath(arc(startAngle, endAngle), stroke);
-        const float from = startAngle + origin * (endAngle - startAngle);
-        if (std::abs(angle - from) > 0.002f)
-        {
-            g.setColour(value);
-            g.strokePath(arc(juce::jmin(from, angle), juce::jmax(from, angle)), stroke);
-        }
-        const juce::Point<float> d(std::sin(angle), -std::cos(angle));
-        g.setColour(value);
-        g.fillEllipse(juce::Rectangle<float>(dot * 2.f, dot * 2.f).withCentre(c + d * ro));
+        const float r = radius - 4.f, angle = (2.f * pos - 1.f) * sweep;
+        const juce::PathStrokeType stroke(hover ? 3.f : 2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        juce::Path track, value;
+        track.addCentredArc(c.x, c.y, r, r, 0.f, -sweep, sweep, true);
+        value.addCentredArc(c.x, c.y, r, r, 0.f, juce::jmin(0.f, angle), juce::jmax(0.f, angle), true);
+        g.setColour(theme::dialTrack);
+        g.strokePath(track, stroke);
+        g.setColour(hover ? theme::lit : theme::handle);
+        g.strokePath(value, stroke);
+        g.fillEllipse(juce::Rectangle<float>(6.f, 6.f).withCentre(c + juce::Point<float>(std::sin(angle), -std::cos(angle)) * r));
     }
 }
 
@@ -846,7 +815,7 @@ public:
         const float sweep = juce::MathConstants<float>::pi * 0.75f;   // 135 degrees to each side of straight up
         const bool hot = isMouseOverOrDragging();
         // 0 dB points straight up: the arc grows from there, to either side
-        PaperLookAndFeelKnob::drawRing(g, c, r, -sweep, sweep, (float) valueToProportionOfLength(getValue()), 0.5f, 0, theme::handle, hot, isMouseButtonDown(), false);
+        PaperLookAndFeelKnob::drawTrim(g, c, r, sweep, (float) valueToProportionOfLength(getValue()), hot);
 
         const double v = getValue();
         const juce::String text = std::abs(v) < 0.05 ? juce::String("0.0") : (v > 0.0 ? "+" : "") + juce::String(v, 1);
@@ -861,6 +830,19 @@ public:
 class Knob : public ResetClickSlider
 {
 public:
+    // Attachments install parameter text converters. Apply this after each rebind.
+    void showPercent()
+    {
+        textFromValueFunction = [](double value) { return juce::String(value * 100.0, 1) + "%"; };
+        valueFromTextFunction = [this](const juce::String& text)
+        {
+            const auto digits = text.trim().trimCharactersAtEnd("%").trim().replaceCharacter(',', '.');
+            if (! digits.containsAnyOf("0123456789") || ! digits.containsOnly("0123456789.+-")) return getValue();
+            return digits.getDoubleValue() / 100.0;
+        };
+        updateText();
+    }
+
     Knob() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
 
     void mouseDoubleClick(const juce::MouseEvent&) override { if (!resetClick) showTextBox(); }
@@ -875,8 +857,6 @@ class PaperLookAndFeel : public juce::LookAndFeel_V4
 public:
     PaperLookAndFeel() { setDefaultSansSerifTypeface(fonts::regularFace()); }
 
-    // Small uppercase captions (knob names); the value boxes inside sliders keep a normal readable font
-    // The readout under a knob: amber figures in a small black window, like a display on hardware
     static juce::Font readoutFont(float size)
     {
         return fonts::mono(size);
@@ -884,7 +864,7 @@ public:
     static void drawReadout(juce::Graphics& g, juce::Rectangle<float> area, const juce::String& text, float size, juce::Colour ink)
     {   // the value under a knob: plain figures in the mono face, no box
         g.setColour(ink);
-        g.setFont(readoutFont(size));
+        g.setFont(fonts::monoBold(size));
         g.drawText(text, area, juce::Justification::centred, false);
     }
 
@@ -900,7 +880,7 @@ public:
         if (dynamic_cast<ValueLabel*>(&l) != nullptr && !l.isBeingEdited())
         {
             auto* knob = dynamic_cast<juce::Slider*>(l.getParentComponent());
-            drawReadout(g, l.getLocalBounds().toFloat(), l.getText(), 12.5f, knob != nullptr && knob->isMouseButtonDown() ? theme::lit : theme::text);
+            drawReadout(g, l.getLocalBounds().toFloat(), l.getText(), 14.f, knob != nullptr && knob->isMouseButtonDown() ? theme::lit : theme::text);
             return;
         }
         if (dynamic_cast<juce::Slider*>(l.getParentComponent()) != nullptr || dynamic_cast<juce::ComboBox*>(l.getParentComponent()) != nullptr
@@ -909,9 +889,9 @@ public:
             LookAndFeel_V4::drawLabel(g, l);
             return;
         }
-        g.setColour(l.findColour(juce::Label::textColourId));
-        g.setFont(fonts::cond(theme::type::label));
-        g.drawText(l.getText(), l.getLocalBounds(), l.getJustificationType(), false);
+        g.setColour(theme::text.withAlpha(0.82f));
+        g.setFont(fonts::dialCaption());
+        g.drawText(l.getText().toUpperCase(), l.getLocalBounds(), l.getJustificationType(), false);
     }
 
     // The value readout under a knob: when you type into it, the editor is a narrow, centred box in the caption font
@@ -1049,7 +1029,7 @@ public:
         return band >= 0 ? theme::bandColour(band) : theme::handle;
     }
 
-    // A ring with a dot at the value (see PaperLookAndFeelKnob::drawRing). The lead knobs (Rate, Depth) are a little heavier.
+    // The diameter is set by the control strip, with a larger scale for Rate and Depth.
     // A knob that moves in steps (Rate in Sync: one per note value) is a ring of segments, one per step.
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
                           float startAngle, float endAngle, juce::Slider& slider) override
@@ -1060,10 +1040,68 @@ public:
         const int band = slider.getProperties().getWithDefault("band", -1);
         const double interval = slider.getInterval(), span = slider.getMaximum() - slider.getMinimum();
         const int stepCount = interval > 0.0 ? juce::roundToInt(span / interval) : 0;
-        const int segments = stepCount >= 2 && stepCount <= 32 ? stepCount + 1 : 0;
-        PaperLookAndFeelKnob::drawRing(g, area.getCentre(), diameter * 0.5f, startAngle, endAngle, pos, 0.f, segments,
-                                       band >= 0 ? theme::bandColour(band) : theme::handle, slider.isMouseOverOrDragging(), slider.isMouseButtonDown(),
-                                       diameter >= 50.f);
+        // A stepped Rate has a mark at each division. The other scales have five major marks.
+        const bool stepped = stepCount >= 2 && stepCount <= 32;
+        const int ticks = stepped ? stepCount : 20;
+        const float radius = diameter * 0.5f - 2.f;
+        const auto centre = area.getCentre();
+        const auto active = band >= 0 ? theme::bandColour(band) : radius < 18.f ? theme::sub
+                                      : theme::dark ? theme::amber : theme::amber.darker(0.35f);
+        auto direction = [&](float t) {
+            const float a = startAngle + t * (endAngle - startAngle);
+            return juce::Point<float>(std::sin(a), -std::cos(a));
+        };
+        for (int i = 0; i <= ticks; ++i)
+        {
+            const float t = (float) i / (float) ticks;
+            const auto u = direction(t);
+            const bool major = stepped || i % 5 == 0;
+            g.setColour(t <= pos + 0.0001f ? active : theme::sub.withAlpha(major ? 0.85f : 0.47f));
+            g.drawLine({ centre + u * (radius - (major ? 4.7f : 2.4f)), centre + u * radius }, major ? 1.7f : 1.f);
+        }
+        // A moulded six-sided skirt and a recessed cap. The skirt turns with
+        // the index, but the light stays at the upper left of the panel.
+        const float r = radius - 5.f;
+        if (r <= 0.f) return;
+        const auto pointer = direction(pos);
+        const auto across = juce::Point<float>(-pointer.y, pointer.x);
+        juce::Path skirt;
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto u = pointer.rotatedAboutOrigin(juce::MathConstants<float>::twoPi * (float) i / 6.f);
+            const auto v = juce::Point<float>(-u.y, u.x);
+            const auto corner = centre + u * r;
+            const auto edge = corner - v * (0.25f * r);
+            if (i == 0) skirt.startNewSubPath(edge);
+            else skirt.lineTo(edge);
+            skirt.quadraticTo(corner + u * (0.065f * r), corner + v * (0.25f * r));
+        }
+        skirt.closeSubPath();
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.fillPath(skirt, juce::AffineTransform::translation(0.f, 1.5f));
+        const auto light = centre - juce::Point<float>(r * 0.4f, r);
+        const auto shade = centre + juce::Point<float>(r * 0.4f, r);
+        g.setGradientFill(juce::ColourGradient(theme::knobRim.brighter(0.2f), light, theme::dialBottom.darker(0.5f), shade, false));
+        g.fillPath(skirt);
+        const auto cap = juce::Rectangle<float>(r * 1.52f, r * 1.52f).withCentre(centre);
+        g.setGradientFill(juce::ColourGradient(theme::dialTop, light, theme::knob, shade, false));
+        g.fillEllipse(cap);
+        g.setColour(slider.isMouseOverOrDragging() ? active : juce::Colours::black.withAlpha(0.55f));
+        g.drawEllipse(cap, 1.f);
+
+        const auto base = centre + pointer * (r * 0.24f);
+        const auto tip = centre + pointer * (r * 0.98f);
+        const auto half = across * juce::jlimit(1.05f, 1.65f, r * 0.085f);
+        juce::Path index;
+        index.startNewSubPath(base - half);
+        index.lineTo(tip - half);
+        index.lineTo(tip - pointer * (r * 0.11f));
+        index.lineTo(tip + half);
+        index.lineTo(base + half);
+        index.closeSubPath();
+        g.setColour(radius < 18.f ? theme::pointer : band >= 0 ? theme::bandColour(band).brighter(0.2f)
+                                                              : juce::Colour(theme::darkPalette.amber));
+        g.fillPath(index);
     }
 
     void drawToggleButton(juce::Graphics& g, juce::ToggleButton& bt, bool, bool) override

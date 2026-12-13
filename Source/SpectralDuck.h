@@ -1,5 +1,5 @@
 #pragma once
-// Pure C++ (no JUCE): "Spectra", a ducking that only cuts the sound where the kick has something to say.
+// Pure C++ (no JUCE): "Spectral duck", a ducking that only cuts the sound where the kick has something to say.
 //
 // The low end (30 to 400 Hz) is cut into eight overlapping bands, each a 2nd-order band-pass (a trapezoidal state-variable
 // filter, so the cutoffs can sit low without trouble). The kick runs through the same eight; how loud it is in each band, compared
@@ -17,10 +17,13 @@
 #include <vector>
 #include "TriggerDetector.h"
 
-class Spectra
+class SpectralDuck
 {
 public:
     static constexpr int bands = 8;
+
+    // How much of the full cut is in force after the latest tick (0..1): for the picture on the graph
+    float strength() const { return (float) last; }
 
     void prepare(double sampleRate)
     {
@@ -49,11 +52,13 @@ public:
         for (auto& e : level) e = 0.0;
         det.reset();
         age = 1 << 30;
+        last = take = 0.0;
     }
 
-    // One sample of every channel of the sound (x, in place) against one sample of the kick. amount: 0..1.
-    void tick(float* const* x, int channels, float kickSample, float amount, int lengthSamples)
+    // One detector per sample. All channels and crossover bands share these depths.
+    void detect(float kickSample, float amount, int lengthSamples)
     {
+        if (!(std::fabs(kickSample) < 1e9f)) kickSample = 0.f;
         if (det.process((double) kickSample)) age = 0;
         else if (age < (1 << 30)) ++age;
         // the window: full for the first half of the length, then a raised-cosine fade to nothing
@@ -69,27 +74,35 @@ public:
             bandKick[b] = level[b];
             loudest = loudest > level[b] ? loudest : level[b];
         }
+        // Keep the filters warm between hits, but skip all per-band logs and mixing.
+        last = take = 0.0;
+        if (window == 0.0 || loudest < 0.00316) return;
         // how much of a kick there is at all: nothing below -50 dB, everything above -30 dB (of the loudest band)
-        const double presence = loudest < 0.00316 ? 0.0 : loudest > 0.0316 ? 1.0 : (20.0 * std::log10(loudest) + 50.0) / 20.0;
-        double depth[bands];
+        const double presence = loudest > 0.0316 ? 1.0 : (20.0 * std::log10(loudest) + 50.0) / 20.0;
         for (int b = 0; b < bands; ++b)
         {
             const double rel = loudest > 1e-9 ? bandKick[b] / loudest : 0.0;          // 1 = as loud as the loudest band
             const double db = rel > 1e-4 ? 20.0 * std::log10(rel) : -80.0;
             depth[b] = window * presence * (db <= -18.0 ? 0.0 : db >= 0.0 ? 1.0 : (db + 18.0) / 18.0);
         }
-        const double take = (double) amount * (1.0 - 0.0631);   // 0.0631 = -24 dB
-        for (int ch = 0; ch < channels; ++ch)
+        for (double d : depth) last = last > d ? last : d;
+        last *= amount;
+        take = (double) amount * (1.0 - 0.0631);
+    }
+
+    // Separate histories stop a muted band from bleeding into its neighbours.
+    double process(int channel, double in)
+    {
+        if (!(std::fabs(in) < 1e9)) in = 0.0;
+        if (take == 0.0)
         {
-            const double in = (double) x[ch][0];
-            double cut = 0.0;
-            for (int b = 0; b < bands; ++b)
-            {
-                const double band = run(sound[ch][b], coef[b], in);
-                cut += depth[b] * band;
-            }
-            x[ch][0] = (float) (in - take * cut);
+            for (int b = 0; b < bands; ++b) run(sound[channel][b], coef[b], in);
+            return in;
         }
+        double cut = 0.0;
+        for (int b = 0; b < bands; ++b)
+            cut += depth[b] * run(sound[channel][b], coef[b], in);
+        return in - take * cut;
     }
 
 private:
@@ -105,8 +118,9 @@ private:
     }
     double sr = 48000.0, up = 1.0, down = 0.001;
     Coef coef[bands];
-    State sound[2][bands], kick[bands];
+    State sound[3 * 2][bands], kick[bands];
     double level[bands] = {};
     TriggerDetector det;
     int age = 1 << 30;
+    double last = 0.0, take = 0.0, depth[bands] = {};
 };

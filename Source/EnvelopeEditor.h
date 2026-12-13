@@ -74,6 +74,7 @@ private:
         return (float) juce::jlimit(0.0, 1.0, 1.0 - (since - labelHoldMs) / labelFadeMs);
     }
     bool viewLabelDrawn = false; // it is on screen: keep redrawing until it has gone
+    void drawEffects(juce::Graphics&);   // Spectral duck's strip and Ring mod's gain, while the Kick FX panel is open
     void drawOverlap(juce::Graphics&, const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mn,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& mx,
                      const std::array<std::atomic<float>, FreeLfoProcessor::waveBins>& scMn,
@@ -138,6 +139,7 @@ private:
     Envelope env;
     FreeLfoProcessor::UndoState gestureStart; // the curves as they were when the mouse went down
     bool haveGestureStart = false, gestureRecorded = false;
+    float seenPin[4] = { -1.f, -1.f, -1.f, -1.f };
     int seenVersion[4] = { -1, -1, -1, -1 }; // the curve versions last copied (own curve, then the three bands)
     int seenSlot = -1;
     Envelope ghost[3]; // the other bands' curves (slots 1..3), drawn faintly for reference; not editable here

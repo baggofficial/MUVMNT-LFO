@@ -19,7 +19,7 @@ namespace headroom
     constexpr int flippedAt = gains + 3;     // ... then mean kick^2, mean kick x sound, mean sound^2, and last the loudest
     constexpr int values = flippedAt + gains - 1; // |kick - g x sound| for g above 0: what reversed polarity would give
     constexpr float peakSlack = 1.005f;      // rounding room: 0.04 dB over the louder one
-    constexpr float cancelKeep = 0.63f;      // the kick keeps at least this share of its power (-2 dB)
+    constexpr float cancelKeep = 0.70f;      // leave margin below 2 dB for gain changes inside the 26 ms window
     constexpr float kickSounding = 0.2f;     // the cancel limit applies where the kick is above this share of its peak
 
     // The gain the peak limit allows in one slice

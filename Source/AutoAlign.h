@@ -52,17 +52,15 @@ namespace autoalign
         }
     }
 
-    inline Result analyse(Workspace& ws, const float* kick, const float* sound, int n, double sampleRate, float maxMs = 20.f)
+    // The comparison itself, on ws.k and ws.x: the two already low-passed and thinned to `rate` samples a second.
+    // (Adaptive thins as the audio arrives, so that once per kick only this part is left to do.)
+    inline Result compare(Workspace& ws, double rate, float maxMs = 20.f)
     {
         Result r;
-        if (kick == nullptr || sound == nullptr || n < 1024 || ! (sampleRate > 8000.0)) return r;
-        const int step = 4;
-        detail::lowThinned(ws.k, kick, n, sampleRate, step);
-        detail::lowThinned(ws.x, sound, n, sampleRate, step);
         const auto& k = ws.k;
         const auto& x = ws.x;
-        const int m = (int) k.size();
-        const double stepSeconds = (double) step / sampleRate;
+        const int m = (int) std::min(k.size(), x.size());
+        const double stepSeconds = 1.0 / rate;
         const int lags = std::max(1, (int) std::floor((double) maxMs * 0.001 / stepSeconds));
         if (m <= lags + 16) return r;
 
@@ -71,7 +69,6 @@ namespace autoalign
         auto& weight = ws.weight;
         weight.assign((size_t) m, 0.f);
         {
-            const double rate = sampleRate / (double) step;
             const double down = 1.0 - std::exp(-1.0 / (0.015 * rate));
             auto& level = ws.level;
             level.assign((size_t) m, 0.0);
@@ -128,6 +125,15 @@ namespace autoalign
         r.invert = c[(size_t) top] < 0.0;
         r.match = (float) std::min(1.0, std::fabs(c[(size_t) top]));
         return r;
+    }
+
+    inline Result analyse(Workspace& ws, const float* kick, const float* sound, int n, double sampleRate, float maxMs = 20.f)
+    {
+        if (kick == nullptr || sound == nullptr || n < 1024 || ! (sampleRate > 8000.0)) return {};
+        const int step = 4;
+        detail::lowThinned(ws.k, kick, n, sampleRate, step);
+        detail::lowThinned(ws.x, sound, n, sampleRate, step);
+        return compare(ws, sampleRate / (double) step, maxMs);
     }
 
     // Convenience for the message thread: allocates its own scratch

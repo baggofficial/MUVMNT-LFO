@@ -1,5 +1,6 @@
 #pragma once
 #include <deque>
+#include <bitset>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
@@ -12,7 +13,7 @@
 #include "KickToCurve.h"
 #include "Headroom.h"
 #include "AutoAlign.h"
-#include "Spectra.h"
+#include "SpectralDuck.h"
 
 class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -23,7 +24,7 @@ public:
     void refreshParameterNames();
     // The Multiband types (the "mbEngine" parameter's choices)
     enum Engine { engineCrossover = 0, engineDynamicEq = 1, engineLinearPhase = 2 };
-    // Latency is reported only while Multiband runs the Linear phase type; every other setting has none. Called from
+    // Linear phase, Adaptive and Pre-duck report their latency to the host. Called from
     // the processor's timer (message thread), so a change of type reaches the DAW within about 100 ms.
     int wantedLatency() const;
     void updateLatency() { if (const int l = wantedLatency(); l != getLatencySamples()) setLatencySamples(l); }
@@ -133,10 +134,9 @@ public:
     std::atomic<float> adaptReadMs { -1.f };
     std::atomic<bool> adaptReadInvert { false };
     autoalign::Result alignFinish();   // sets "alignMs" and "polarity" when it found something; the result says what
-    // Message thread: move each curve's pinned point (see EnvPoint::kick) to where the kick lands on that curve now
     // Pre-duck is available with the trigger on, or with Adaptive on (its look-ahead makes it free, trigger or not)
     bool preAvailable() const { return (pTrig != nullptr && pTrig->load() > 0.5f) || adaptSamples() > 0; }
-    void syncKickAnchors();   // the Trigger panel is open: keep the level and hit lamp alive while the trigger is off
+    float kickPosition(int slot) const;
     // How many sidechain slices have been recorded in a row at the current rate and offset, per curve slot
     // (up to waveBins = one whole cycle): "curve from kick" must not read leftovers from an earlier setting
     std::array<std::atomic<int>, 4> scFresh {};
@@ -151,7 +151,12 @@ public:
     std::array<std::array<std::atomic<float>, waveBins>, 3> bandScMin {}, bandScMax {};
     // These are filled on the message thread by refreshBandKick(), from the raw kick the audio thread keeps: each band is filtered
     // with no delay or phase shift (ZeroPhase.h), so it sits where the real kick is. The audio's filters are untouched.
-    void refreshBandKick();
+    // For the graph while the Kick FX panel is open: per curve slot and slice, what Spectral duck and Ring mod did to the sound.
+    // spectraShown: 0..1 of the full cut. ringLow / ringHigh: the lowest and highest gain Ring mod applied there.
+    std::atomic<bool> effectPanelOpen { false };
+    std::array<std::array<std::atomic<float>, waveBins>, 4> spectraShown {}, ringLow {}, ringHigh {};
+    void clearEffectPictures();
+    void refreshBandKick(int onlyBand = -1);   // -1: every band; the editor asks only for the one it draws
     // ... and the sidechain signal unsplit, folded onto each band's cycle: the "whole kick" view in Multiband. Display only;
     // Auto Curve and the overlap marker keep working from each band's own part. Always recorded alongside, so switching
     // views also works on a held graph.
@@ -259,6 +264,10 @@ private:
     // The cycle slice of every sample in the piece being processed, one list per LFO, so the finished output (known only
     // after the OUT trim and the clipper) can be recorded in the right place. Sized in prepareToPlay.
     std::array<std::vector<juce::uint16>, 3> mixBins;
+    std::vector<float> spectraTrace, ringTrace;   // one value per sample of the piece, for those pictures
+    void foldTrace(const std::vector<float>& trace, int n, std::array<std::array<std::atomic<float>, waveBins>, 4>& low,
+                   std::array<std::array<std::atomic<float>, waveBins>, 4>* high, int (&last)[4], bool multiband, bool three);
+    int spectraLastBin[4] = { -1, -1, -1, -1 }, ringLastBin[4] = { -1, -1, -1, -1 };
     bool recordMix = false;
     int mixLastBin[4] = { -1, -1, -1, -1 };
     int mixCount[4] = {};   // samples so far in the slice being recorded
@@ -346,6 +355,7 @@ private:
         bool linear() const { return multiband && engine == engineLinearPhase; }
     };
     static constexpr double fadeMs = 4.0; // length of each half of the dip around a structural switch
+    void switchStructure(const Structure& live);
     Structure applied;
     bool structureInit = false;
     int fadeOutLeft = 0, fadeInLeft = 0;
@@ -372,10 +382,11 @@ private:
     double expectedPpq = 0.0;     // where the transport should be if nobody moved it
     bool expectedPpqValid = false;
     float gate[3] = { 1.f, 1.f, 1.f }; // smoothed solo / band on-off gates
+    int glideProgress = 0;
     double fcLowS = -1.0, fcHighS = -1.0; // crossover frequencies, gliding toward the knobs
 
-    // One baked curve per slot. The UI edits on the message thread; the audio thread only
-    // ever copies a finished table with a try-lock, so it never waits.
+    // A normal curve arrives fully baked. For a moving pin the audio thread owns a
+    // reserved copy of the points and only evaluates table entries it actually visits.
     struct EnvSlot
     {
         Envelope env;
@@ -384,6 +395,25 @@ private:
         float sharedEndX = 1.f, audioEndX = 1.f;   // where the sidechain trigger's one-shot stops: the curve's second-to-last point
         std::atomic<int> version { 0 };
         int audioVersion = -1;
+        Envelope pinned;
+        int pin = -1;
+        std::atomic<float> lastPin { -1.f };
+        std::bitset<Envelope::tableSize + 1> valid;
+        void follow(float x);
+        float lookup(double phase)
+        {
+            const double pos = phase * Envelope::tableSize;
+            // A wrapped phase just below zero can round up to exactly one.
+            const size_t i = std::min((size_t) pos, (size_t) Envelope::tableSize - 1);
+            if (pin >= 0)
+                for (size_t k = i; k <= i + 1; ++k)
+                    if (! valid[k])
+                    {
+                        audio[k] = pinned.evaluate((float) k / Envelope::tableSize);
+                        valid[k] = true;
+                    }
+            return audio[i] + (audio[i + 1] - audio[i]) * (float) (pos - (double) i);
+        }
     };
     EnvSlot slots[numSlots];
     std::array<std::atomic<bool>, numSlots> slotHasKick {};
@@ -402,6 +432,7 @@ private:
     std::atomic<float>* pBandGain[3] = { nullptr, nullptr, nullptr };
     juce::SmoothedValue<float> bandVolume[3] { 1.f, 1.f, 1.f };   // the Multiband volumes, glided the same way
     std::atomic<float>* pEngine = nullptr;
+    bool dryOnly = false;
     float bypassMix = 0.f;                // 0 = processed, 1 = dry; ramps over 10 ms so bypass never clicks
     juce::AudioBuffer<float> dryScratch;  // the dry copy during a bypass crossfade (sized in prepareToPlay)
     std::atomic<float> *pMb = nullptr, *pBands = nullptr, *pXLow = nullptr, *pXHigh = nullptr,
@@ -420,7 +451,11 @@ private:
     std::unique_ptr<std::atomic<float>[]> kickRing { new std::atomic<float>[kickRingSize] {} };
     long long kickPos = 0;                          // audio thread: samples written so far
     std::atomic<long long> kickWritten { 0 };       // ... published once per block
-    long long kickDone = 0;                         // message thread: how far refreshBandKick() has got
+    using KickFilter = std::array<double, 7>; // sample rate, splits, engine, bands, slopes
+    std::array<KickFilter, 3> kickFilter {};
+    std::array<std::vector<double>, 3> kickResponse;
+    std::vector<std::complex<double>> kickSpectrum;
+    std::array<long long, 3> kickDone {};           // message thread: how far refreshBandKick() has got, per band
     std::array<std::array<std::atomic<long long>, waveBins>, 3> kickFrom {}, kickTo {};
     // The Linear phase type: the bands come out linCrossover.latency() samples late, so while it runs everything else
     // (the bypassed sound, the sidechain for the displays, the LFO's place in the song) is delayed by the same amount.
@@ -428,8 +463,8 @@ private:
     struct DelayLine
     {
         std::vector<float> data[2];
-        int pos = 0;
-        void prepare(int length) { for (auto& d : data) d.assign((size_t) juce::jmax(1, length), 0.f); pos = 0; }
+        int pos = 0, valid = 0;
+        void prepare(int length) { for (auto& d : data) d.assign((size_t) juce::jmax(1, length), 0.f); pos = valid = 0; }
         // writes every channel's sample i and returns, through out, what went in `delay` samples ago (default and
         // longest: the whole length; 0: the input itself). `out` may be `in`.
         void push(const float* const* in, int channels, int n, float* const* out, int delay = -1);
@@ -472,12 +507,23 @@ private:
     std::vector<float> capSound, capKick;
     std::atomic<int> capState { alignIdle }, capPos { 0 };
     // Ring mod: the bass is multiplied by (1 - amount x the kick's level), sample by sample
-    std::atomic<float> *pRingAmt = nullptr, *pRingSmooth = nullptr;
+    std::atomic<float> *pRingAmt = nullptr, *pRingSmooth = nullptr, *pRingLen = nullptr, *pRingSens = nullptr;
     float ringEnv = 0.f, ringAmtPrev = 0.f;
-    // Spectra: ducks the sound only in the frequencies the kick has
+    TriggerDetector ringDet;                      // finds the kicks that Ring mod's Length counts from
+    int ringAge = 1 << 30;
+    // Spectral duck: ducks the sound only in the frequencies the kick has
     std::atomic<float> *pSpectraAmt = nullptr, *pSpectraLen = nullptr;
-    Spectra spectra;
-    float spectraAmtPrev = 0.f;
+    SpectralDuck spectra;
+    float spectraAmtPrev = 0.f, spectraStep = 0.f;
+    int spectraLength = 0;
+    bool spectralOn = false, drawSpectral = false;
+    void spectralSample(const float* const* sc, int channels, int i)
+    {
+        const float k = channels == 1 ? sc[0][i] : 0.5f * (sc[0][i] + sc[1][i]);
+        spectraAmtPrev += spectraStep;
+        spectra.detect(k, spectraAmtPrev, spectraLength);
+        if (drawSpectral) spectraTrace[(size_t) i] = spectra.strength();
+    }
 
     // Adaptive (adds 200 ms of latency while on): the audio runs 200 ms late, so at every kick the plugin can look at what the
     // sound does in the next 180 ms, work out the delay and polarity that suit this kick and this note, and have them in place
@@ -490,8 +536,12 @@ private:
     int delayCap = 0;           // the longest the delay lines can hold
     TriggerDetector adaptDet;
     bool adaptWasOn = false;
-    std::vector<float> adaptRingSound, adaptRingKick, adaptWinSound, adaptWinKick;
-    long long adaptWritten = 0, streamPos = 0;      // input samples written to the ring so far / processed before this block
+    // the sound and the kick low-passed at 150 Hz as they arrive, every adaptStep-th sample kept (about 6000 a second, at any
+    // sample rate): the once-per-kick comparison then costs little enough to sit in one audio block
+    std::vector<float> adaptRingSound, adaptRingKick;
+    int adaptStep = 8;
+    double adaptLowA = 0.0, adaptLow[4] = {};
+    long long streamPos = 0;   // one sample clock for both the detector and scheduled playback
     long long adaptQueue[4] = {};                   // kicks (as positions in the input) waiting for their 180 ms to pass
     int adaptQueueCount = 0;
     struct AdaptPending { long long at = 0; float delay = 0.f; bool invert = false; };

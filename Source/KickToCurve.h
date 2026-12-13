@@ -1,11 +1,12 @@
 #pragma once
 // "Curve from kick": turns one LFO cycle of the sidechain signal into an editable starting curve.
-// Two styles:
+// Three styles:
 //   safe    - 3 to 6 points: fully ducked while the kick is strong, then one smooth rise. Leaves the kick plenty of room.
 //   precise - up to 16 points, and it looks at both signals: at every moment it ducks your sound only as far as needed for
 //             the kick and your sound to fit together. Where your sound is quiet, or the kick has faded enough, it is left
 //             alone. Both are measured against their own peaks (so routing levels do not matter), i.e. as if they sit
 //             equally loud in the mix: their peaks added together stay at about that level.
+//   maximize - fit a smooth gain curve to measured peak and cancellation limits over recent cycles.
 // Pure C++ (no JUCE) so it can be unit-tested anywhere. It runs once per button press, never on the audio thread.
 //
 // The input is the loudest absolute sample in each slice of the cycle (the same slices the scope draws). From that:
@@ -44,7 +45,7 @@ namespace kickfit
         int hits = 0;
         bool soundHeard = false;   // precise: the sound being ducked was audible, so the curve takes it into account
         bool wholeCycle = false;   // the curve came from the whole-cycle method (long kick, several hits), which ignores `opening`
-        bool flipHelps = false;    // maximize (set by the plugin): reversed polarity would let the curve open clearly further
+        bool flipHelps = false;    // maximize: reversing polarity would retain more sound energy
         Envelope curve;   // only meaningful when status is ok
     };
 
@@ -53,11 +54,12 @@ namespace kickfit
     constexpr float duckFully = 0.70f;        // ... and where the curve is all the way down
     constexpr float preciseFloor = 0.05f;     // precise: outline below this share of the peak counts as silence
     constexpr int preciseKnots = 10;          // precise: the most points it adds inside the fade
-    constexpr int openingKnots = 10;          // maximize: the most points it adds inside the fade
-    constexpr float preciseClose = 0.015f;    // ... and it stops adding once the curve is this close everywhere
+    constexpr int openingKnots = 11;          // maximize: the most points it adds inside the fade
+    constexpr float preciseClose = 0.015f;    // Detailed stops adding once the curve is this close
+    constexpr float openingClose = 0.04f;     // Maximize: allow 4% below the target, 2% above before adding a point
     constexpr double openingHold = 0.030;     // maximize: fully ducked for this long after the hit starts (its punch) ...
-    constexpr double openingRise = 0.010;     // ... then no steeper than from nothing to full in this long
-    constexpr float flipWorthIt = 0.08f;      // tip to reverse polarity when that opens this much more (share of the whole graph)
+    constexpr double openingRise = 0.022;     // time for a full-scale change in the gain target
+    constexpr float flipWorthIt = 0.08f;      // minimum relative gain in retained sound energy for a polarity tip
     constexpr float onBeatEarly = 0.08f;      // a hit this close to the loop point (before it) ...
     constexpr float onBeatLate = 0.06f;       // ... or this close after it counts as "on the beat"
     constexpr int wholeMostHits = 4;          // precise, whole cycle: the most hits it takes on in one cycle ...
@@ -167,10 +169,13 @@ namespace kickfit
         // Precise: a smooth curve through a few points of `target` (one value per slice, from 0 up to 1), adding a point
         // wherever it is furthest off. Tangents are chosen so that it never overshoots between two points.
         inline std::vector<EnvPoint> follow(const std::vector<float>& target, int firstSlice, int slices,
-                                            const std::vector<int>& must = {}, int budget = preciseKnots)
+                                            const std::vector<int>& must = {}, int budget = preciseKnots, int openingGuard = 0)
         {
             const int last = (int) target.size() - 1;
-            const int apart = std::max(3, slices / 50);   // points no closer than 2% of the cycle: no clusters
+            // Maximize uses the time span of its local minimum, and prioritises
+            // points where the approximation would let too much sound through.
+            const bool maximize = openingGuard > 0;
+            const int apart = maximize ? std::clamp(openingGuard, 2, std::max(2, slices / 50)) : std::max(3, slices / 50);
             std::vector<int> knots { 0, last };
             for (int k : must) // knots it has to have (sorted), where they keep their distance
                 if (k - knots[knots.size() - 2] >= apart && last - k >= apart) knots.insert(knots.end() - 1, k);
@@ -181,7 +186,7 @@ namespace kickfit
                 for (size_t i = 0; i + 1 < count; ++i)
                     d[i] = (target[(size_t) knots[i + 1]] - target[(size_t) knots[i]]) / (float) (knots[i + 1] - knots[i]);
                 slope.assign(count, 0.f);
-                slope[0] = d[0];        // leaves the ducked stretch at once; arrives at full level flat
+                if (! maximize) slope[0] = d[0]; // Maximize eases out of the silent hold
                 for (size_t i = 1; i + 1 < count; ++i)
                     if (d[i - 1] * d[i] > 0.f) slope[i] = 2.f * d[i - 1] * d[i] / (d[i - 1] + d[i]);
             };
@@ -195,13 +200,14 @@ namespace kickfit
             {
                 tangents();
                 if ((int) knots.size() >= budget + 2) break;
-                float worst = preciseClose;
+                float worst = maximize ? openingClose : preciseClose;
                 int where = -1;
                 size_t seg = 0;
                 for (size_t s = 0; s + 1 < knots.size(); ++s)
                     for (int i = knots[s] + apart; i <= knots[s + 1] - apart; ++i)
                     {
-                        const float error = std::fabs(valueAt(s, i) - target[(size_t) i]);
+                        const float delta = valueAt(s, i) - target[(size_t) i];
+                        const float error = maximize && delta > 0.f ? 2.f * delta : std::fabs(delta);
                         if (error > worst) { worst = error; where = i; seg = s; }
                     }
                 if (where < 0) break;
@@ -505,30 +511,45 @@ namespace kickfit
         }
         else if ((int) opening.size() == n)
         {
-            // Maximize: as far open as the two signals allow. Taken as the lowest over a few ms around each slice, then
-            // only ever rising (each slice no higher than anything after it, so there are no steps up and down)
+            // A later clash should only start pulling the curve down when it needs
+            // time to get there. Keep useful gaps between clashes, even on one hit.
             res.soundHeard = true;
-            const int near = std::max(1, radius / 2);
-            const int ducked = std::min(end - 8, std::max(first, onBeat ? 0 : start) + std::max(1, (int) std::lround(openingHold / sliceSeconds)));
-            const float perSlice = (float) (sliceSeconds / openingRise);
-            std::vector<float> room((size_t) n, 1.f);
-            for (int i = ducked; i < end; ++i)
+            const int attack = onBeat && start > n / 2 ? 0 : start;
+            const int from = attack + (int) std::ceil(openingHold / sliceSeconds);
+            if (from + 2 >= end) { res.status = Status::noGaps; return res; }
+            const int guard = std::max(1, radius / 2);
+            const float step = (float) (sliceSeconds / openingRise);
+            std::vector<float> room((size_t) (end - from), 1.f);
+            room.front() = 0.f;
+            for (int i = from + 1; i < end; ++i)
             {
-                float low = 1.f;
-                for (int j = std::max(first, i - near); j <= std::min(end - 1, i + near); ++j) low = std::min(low, std::clamp(opening[(size_t) j], 0.f, 1.f));
-                room[(size_t) i] = low;
+                float low = room[(size_t) (i - from - 1)] + step;
+                // Near the closing ramp, include its slices too.
+                const int until = i + guard >= end ? n - 1 : i + guard;
+                for (int j = std::max(first, i - guard); j <= until; ++j)
+                    low = std::min(low, opening[(size_t) j]);
+                room[(size_t) (i - from)] = std::clamp(low, 0.f, 1.f);
             }
-            for (int i = end - 2; i >= ducked; --i) room[(size_t) i] = std::min(room[(size_t) i], room[(size_t) (i + 1)]);
-            int from = std::max(first, ducked - 1);
-            for (int i = from; i < end - 6; ++i) if (room[(size_t) i] <= 0.02f) from = i;
-            for (int i = from; i < end; ++i) room[(size_t) i] = std::min(room[(size_t) i], (float) (i - from) * perSlice);
-            int full = end - 1;
-            while (full - 1 > from + 4 && room[(size_t) (full - 1)] >= 0.97f) --full;
-            std::vector<float> target(room.begin() + from, room.begin() + full + 1);
-            target.front() = 0.f;
-            if (! onBeat || room[(size_t) full] >= 0.97f) target.back() = 1.f;
-            fadePoints = detail::follow(target, from, n, {}, openingKnots);
-            if (onBeat) fadePoints.back().x = std::min(fadePoints.back().x, dropAt);
+            for (size_t i = room.size() - 1; i > 0; --i)
+                room[i - 1] = std::min(room[i - 1], room[i] + step);
+
+            // Average inside the guard. Every sample in the average has seen
+            // the limit at i, so rounding the corners can't exceed that limit.
+            auto target = room;
+            const int blur = std::max(0, guard - 1), last = (int) target.size() - 1;
+            for (int i = 1; i <= last; ++i)
+            {
+                float sum = 0.f;
+                for (int j = i - blur; j <= i + blur; ++j)
+                    sum += room[(size_t) std::clamp(j, 0, last)];
+                target[(size_t) i] = sum / (float) (2 * blur + 1);
+            }
+            while (target.size() > 3 && target[target.size() - 2] >= 0.999f && target.back() >= 0.999f)
+                target.pop_back();
+            if (! onBeat) target.back() = 1.f;
+            // Reserve a point for the extra drop when a hit is off the grid.
+            const int budget = onBeat && !early ? openingKnots : openingKnots - 1;
+            fadePoints = detail::follow(target, from, n, {}, budget, guard);
         }
         else
         {
@@ -572,7 +593,7 @@ namespace kickfit
         }
         else pts.push_back(detail::at(0.f, 0.f));
 
-        if (fadePoints.front().x - pts.back().x > 0.01f) pts.push_back(fadePoints.front());
+        if (fadePoints.front().x - pts.back().x > (style == Style::maximize ? 0.f : 0.01f)) pts.push_back(fadePoints.front());
         else { pts.back().outDx = fadePoints.front().outDx; pts.back().outDy = fadePoints.front().outDy; }
         pts.insert(pts.end(), fadePoints.begin() + 1, fadePoints.end());
 

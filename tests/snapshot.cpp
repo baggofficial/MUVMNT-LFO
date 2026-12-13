@@ -655,7 +655,7 @@ static bool headerRegression()
             std::vector<juce::Component*> bars;
             for (auto* child : ed.getChildren())
             {
-                if (!child->isVisible() || child->getBottom() > theme::size::top + theme::size::brandBar + theme::size::barGap + theme::size::toolBar) continue;
+                if (!child->isVisible() || child->getBottom() > theme::size::top + theme::size::globalBar + theme::size::barGap + theme::size::toolBar) continue;
                 bars.push_back(child);
                 
                 if (dynamic_cast<ThemeToggle*>(child)) theme = child;
@@ -671,7 +671,7 @@ static bool headerRegression()
                 for (size_t j = i + 1; j < bars.size(); ++j)
                     if (bars[i]->getBounds().intersects(bars[j]->getBounds())) allClear = false;
             }
-            const int topBarBottom = theme::size::top + theme::size::brandBar;
+            const int topBarBottom = theme::size::top + theme::size::globalBar;
             ordered = ordered && theme->getBottom() <= topBarBottom && bypass->getBottom() <= topBarBottom
                       && preset->getY() >= topBarBottom && reset->getY() >= topBarBottom && grid->getY() >= topBarBottom // the LFO's own bar
                       && theme->getRight() < bypass->getX()
@@ -767,7 +767,8 @@ static bool triggerPanelRegression(const juce::File& dir)
                     p.processBlock(buf, midi);
                 }
             }
-            auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<TriggerPanel>(p, laf), nullptr);
+            auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<TriggerPanel>(p, laf), nullptr, true);
+            check(popup->getChildComponent(0)->getX() > ed.getWidth() / 2, "Trigger leaves the kick onset visible");
             const auto shot = ed.createComponentSnapshot(ed.getLocalBounds(), true, multiband ? 1.f : 1.f);
             save(shot, dir.getChildFile(juce::String("trigger_panel") + (multiband ? "_multiband" : "") + (withSidechain ? "_on" : "_off") + ".png"));
             popup.reset();
@@ -781,12 +782,12 @@ static bool alignPanelRegression(const juce::File& dir)
 {
     bool ok = true;
     auto check = [&](bool cond, const char* what) { std::printf("  %-64s %s\n", what, cond ? "ok" : "FAILED"); ok = ok && cond; };
-    std::printf("align panel:\n");
+    std::printf("kick fx panel:\n");
     FreeLfoProcessor p;
     p.setRateAndBufferSizeDetails(48000.0, 512);
     p.prepareToPlay(48000.0, 512);
     PaperLookAndFeel laf; laf.applyColours();
-    setParam(p, "alignMs", 3.4f); setParam(p, "ringAmt", 0.4f);
+    setParam(p, "alignMs", 3.4f); setParam(p, "ringAmt", 0.8f); setParam(p, "spectraAmt", 0.8f);
     for (const bool multiband : { false, true })
     {
         setParam(p, "mb", multiband ? 1.f : 0.f);
@@ -794,16 +795,35 @@ static bool alignPanelRegression(const juce::File& dir)
         ed.setSize(multiband ? 880 : 960, multiband ? 500 : 610);
         TriggerKey* key = nullptr;
         int seen = 0;
-        for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) if (++seen == 2) key = k;
-        check(key != nullptr && key->isVisible() && ed.getLocalBounds().contains(key->getBounds()), multiband ? "Multiband: the Align key is in the window" : "the Align key is in the window");
+        for (auto* c : ed.getChildren()) if (auto* k = dynamic_cast<TriggerKey*>(c)) if (++seen == 3) key = k;
+        check(key != nullptr && key->isVisible() && ed.getLocalBounds().contains(key->getBounds()), multiband ? "Multiband: the Kick FX key is in the window" : "the Kick FX key is in the window");
         if (key == nullptr) { ok = false; continue; }
         bool clear = true;
         for (auto* c : ed.getChildren())
             if (c != key && c->isVisible() && c->getBounds().getHeight() < 60 && c->getBounds().intersects(key->getBounds())) clear = false;
-        check(clear, multiband ? "Multiband: the Align key touches no neighbour" : "the Align key touches no neighbour");
-        auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<AlignPanel>(p, laf), nullptr);
+        check(clear, multiband ? "Multiband: the Kick FX key touches no neighbour" : "the Kick FX key touches no neighbour");
+        auto popup = PresetMenu::openPanel(ed, *key, std::make_unique<KickFxPanel>(p, laf), nullptr, true);
+        {   // a kick and a sound playing, so the graph has Spectral duck and Ring mod to show
+            juce::AudioProcessor::BusesLayout layout;
+            layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+            layout.outputBuses = { juce::AudioChannelSet::stereo() };
+            p.setBusesLayout(layout); p.prepareToPlay(48000.0, 512);
+            p.editorOpen.store(true);
+            juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi; long n = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                for (int i = 0; i < 512; ++i, ++n)
+                {
+                    const double into = std::fmod((double) n / 48000.0, 0.5);
+                    const float k = 0.9f * (float) (std::sin(6.283185 * 55.0 * into) * std::exp(-into / 0.09));
+                    const float s = 0.4f * (float) std::sin(6.283185 * 110.0 * (double) n / 48000.0);
+                    buf.setSample(0, i, s); buf.setSample(1, i, s); buf.setSample(2, i, k); buf.setSample(3, i, k);
+                }
+                p.processBlock(buf, midi);
+            }
+        }
         const auto shot = ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.f);
-        save(shot, dir.getChildFile(juce::String("align_panel") + (multiband ? "_multiband" : "") + ".png"));
+        save(shot, dir.getChildFile(juce::String("kickfx_panel") + (multiband ? "_multiband" : "") + ".png"));
         popup.reset();
     }
     return ok;
@@ -866,7 +886,6 @@ static bool triggerMarkerRegression(const juce::File& dir)
     ed.mouseDoubleClick(m.make(lineAt, false, juce::ModifierKeys::leftButtonModifier));
     check(pins() == 1 && total() == n0 + 1, "a second double-click on the line adds nothing");
     setParam(p, "trigPre", 20.f);
-    p.syncKickAnchors();
     for (const auto& pt : p.getEnvelope(0).points) if (pt.kick) px = pt.x;
     check(std::fabs(px - 0.08f) < 0.002f, "moving the handle moves the pinned point with it");
     save(ed.createComponentSnapshot(ed.getLocalBounds(), true, 1.0f), dir.getChildFile("trigger_pinned.png"));
@@ -919,6 +938,23 @@ static bool frameRateRegression(const juce::File& dir)
         check(starts60 && then30 && ed.frameRate() == 60, "starts at 60, a click gives 30, another gives 60 again");
         check(parameters() == before, "switching changes no plugin parameter");
     }
+    setParam(p, "mb", 0.f);
+    setParam(p, "mode", 1.f);
+    FreeLfoEditor hz(p);
+    hz.setSize(880, 500);
+    bool clear = true, found = false;
+    for (auto* c : hz.getChildren())
+    {
+        if (auto* knob = dynamic_cast<Knob*>(c); knob && knob->hostParam == p.apvts.getParameter("depth"))
+            check(knob->getTextFromValue(0.375) == "37.5%" && std::abs(knob->getValueFromText("37.5%") - 0.375) < 1e-6
+                  && std::abs(knob->getValueFromText("75") - 0.75) < 1e-6, "Depth displays and accepts percentages");
+        if (! c->isVisible() || c->getBottom() > 34) continue;
+        if (auto* b = dynamic_cast<juce::ToggleButton*>(c)) found |= b->getButtonText() == "MIDI retrigger";
+        for (auto* other : hz.getChildren())
+            if (c != other && other->isVisible() && c->getBounds().intersects(other->getBounds())) clear = false;
+    }
+    check(found && clear, "880 wide in Hz mode: MIDI retrigger fits beside the sidechain controls");
+    save(hz.createComponentSnapshot(hz.getLocalBounds(), true, 1.f), dir.getChildFile("compact_hz.png"));
     return ok;
 }
 

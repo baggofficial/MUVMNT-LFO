@@ -15,7 +15,7 @@ namespace fonts
         static juce::Typeface::Ptr f = juce::Typeface::createSystemTypefaceFor(FreeLfoFontData::InterSemiBold_ttf, FreeLfoFontData::InterSemiBold_ttfSize);
         return f;
     }
-    // IBM Plex Mono: the printed labels, the readouts and the wordmark (the panel's "silkscreen")
+    // IBM Plex Mono: the printed labels and readouts (the panel's "silkscreen")
     inline juce::Typeface::Ptr monoFace()
     {
         static juce::Typeface::Ptr f = juce::Typeface::createSystemTypefaceFor(FreeLfoFontData::IBMPlexMonoRegular_ttf, FreeLfoFontData::IBMPlexMonoRegular_ttfSize);
@@ -39,6 +39,8 @@ namespace fonts
     }
     inline juce::Font cond(float size)     { return juce::Font(juce::FontOptions(condFace()).withHeight(size)); }
     inline juce::Font condBold(float size) { return juce::Font(juce::FontOptions(condBoldFace()).withHeight(size)); }
+
+    inline juce::Font dialCaption() { return condBold(13.5f).withExtraKerningFactor(0.06f); }
 
     inline juce::Font mono(float size)     { return juce::Font(juce::FontOptions(monoFace()).withHeight(size)); }
     inline juce::Font monoBold(float size) { return juce::Font(juce::FontOptions(monoBoldFace()).withHeight(size)); }

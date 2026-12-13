@@ -11,7 +11,7 @@ static void setParam(FreeLfoProcessor& p, const char* id, float plain)
     prm->setValueNotifyingHost(prm->convertTo0to1(plain));
 }
 
-struct Scenario { const char* name; bool hostSync; bool sync; bool editorOpen; bool sidechain; bool bypass = false; };
+struct Scenario { const char* name; bool hostSync; bool sync; bool editorOpen; bool sidechain; bool bypass = false; bool spectral = false; bool adaptive = false; };
 
 int main()
 {
@@ -24,14 +24,25 @@ int main()
         { "Sync, host transport, editor open  ", true, true, true, false },
         { "Hz mode (free run), editor closed  ", false, false, false, false },
         { "Sync + sidechain, editor open      ", true, true, true, true },
+        { "Sync + sidechain + Spectral duck   ", true, true, true, true, false, true },
+        { "Sync + sidechain + Adaptive        ", true, true, true, true, false, false, true },
         { "Bypassed, editor closed            ", true, true, false, false, true },
         { "Bypassed, editor open              ", true, true, true, false, true },
     };
 
     for (auto& s : scenarios)
     {
-        FreeLfoProcessor p;
+        auto processor = std::make_unique<FreeLfoProcessor>();
+        auto& p = *processor;
+        if (s.sidechain)
+        {
+            juce::AudioProcessor::BusesLayout layout;
+            layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
+            layout.outputBuses = { juce::AudioChannelSet::stereo() };
+            if (!p.setBusesLayout(layout)) return 1;
+        }
         FakeHost host;
+        host.playing = s.hostSync;
         p.setPlayHead(&host);
         p.setRateAndBufferSizeDetails(sr, blockSize);
         p.prepareToPlay(sr, blockSize);
@@ -40,18 +51,32 @@ int main()
         setParam(p, "smooth", 0.f);
         p.editorOpen.store(s.editorOpen);
         setParam(p, "bypass", s.bypass ? 1.f : 0.f);
-        (void) s.sidechain;
+        if (s.spectral) setParam(p, "spectraAmt", 1.f);
+        if (s.adaptive) setParam(p, "adaptive", 1.f);
+        int kickPos = 0;
+        const int beat = juce::roundToInt(sr * 60.0 / host.bpm);
 
-        juce::AudioBuffer<float> buf(2, blockSize);
+        juce::AudioBuffer<float> buf(s.sidechain ? 4 : 2, blockSize);
         juce::MidiBuffer midi;
         juce::Random rng(1);
         auto refill = [&] {
             for (int ch = 0; ch < 2; ++ch)
                 for (int i = 0; i < blockSize; ++i) buf.setSample(ch, i, rng.nextFloat() * 2.f - 1.f);
+            if (s.sidechain)
+            {
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    const double t = kickPos / sr;
+                    buf.setSample(2, i, (float) (std::sin(juce::MathConstants<double>::twoPi * 55.0 * t) * std::exp(-t / 0.09)));
+                    kickPos = (kickPos + 1) % beat;
+                }
+                buf.copyFrom(3, 0, buf, 2, 0, blockSize);
+            }
         };
 
         for (int i = 0; i < 200; ++i) { refill(); p.processBlock(buf, midi); } // warm up
 
+        if (s.sidechain && !p.sidechainActive.load()) return 1;
         double total = 0.0;
         for (int b = 0; b < blocks; ++b)
         {

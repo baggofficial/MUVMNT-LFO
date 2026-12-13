@@ -24,7 +24,7 @@ namespace PresetMenu
 
     // Any other panel in the same kind of popup (the Trigger panel): the same layer, position and way of closing.
     std::unique_ptr<juce::Component> openPanel(juce::Component& host, juce::Component& anchor, std::unique_ptr<juce::Component> content,
-                                               std::function<void()> dismissRequested);
+                                               std::function<void()> dismissRequested, bool atRight = false);
 
     // The popup's content (also used by the tests to render it without a screen).
     std::unique_ptr<juce::Component> createPanel(FreeLfoProcessor& proc, int slot, std::function<void()> changed, juce::LookAndFeel& laf);

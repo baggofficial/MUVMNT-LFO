@@ -351,8 +351,8 @@ namespace
     class Overlay : public juce::Component, private juce::ComponentListener
     {
     public:
-        Overlay(juce::Component& hostC, juce::Component& anchorC, std::unique_ptr<juce::Component> content)
-            : host(hostC), anchor(anchorC), panel(std::move(content))
+        Overlay(juce::Component& hostC, juce::Component& anchorC, std::unique_ptr<juce::Component> content, bool right = false)
+            : host(hostC), anchor(anchorC), panel(std::move(content)), atRight(right)
         {
             addAndMakeVisible(*panel);
             host.addAndMakeVisible(this);
@@ -385,7 +385,8 @@ namespace
         {
             setBounds(host.getLocalBounds());
             const auto ab = host.getLocalArea(&anchor, anchor.getLocalBounds());
-            const int x = juce::jlimit(4, juce::jmax(4, getWidth() - panel->getWidth() - 4), ab.getCentreX() - panel->getWidth() / 2);
+            const int last = juce::jmax(4, getWidth() - panel->getWidth() - 4);
+            const int x = atRight ? last : juce::jlimit(4, last, ab.getCentreX() - panel->getWidth() / 2);
             const int y = juce::jmax(0, juce::jmin(ab.getBottom() + 4, getHeight() - panel->getHeight() - 2)); // inside a small window too
             panel->setTopLeftPosition(x, y);
         }
@@ -394,13 +395,14 @@ namespace
         juce::Component& host;
         juce::Component& anchor;
         std::unique_ptr<juce::Component> panel;
+        bool atRight = false;
     };
 }
 
 std::unique_ptr<juce::Component> PresetMenu::openPanel(juce::Component& host, juce::Component& anchor, std::unique_ptr<juce::Component> content,
-                                                       std::function<void()> dismissRequested)
+                                                       std::function<void()> dismissRequested, bool atRight)
 {
-    auto overlay = std::make_unique<Overlay>(host, anchor, std::move(content));
+    auto overlay = std::make_unique<Overlay>(host, anchor, std::move(content), atRight);
     overlay->onDismiss = std::move(dismissRequested);
     return overlay;
 }

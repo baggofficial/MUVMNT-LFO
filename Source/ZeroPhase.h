@@ -7,10 +7,18 @@
 
 namespace zerophase
 {
-    // in-place radix-2 FFT; size must be a power of two. inverse = true does not divide by the size
+    // In-place radix-2 FFT; size must be a power of two. inverse = true does not divide by the size. The products are spelled
+    // out (std::complex's multiply checks every result for infinities) and the turns are worked out once per size: this runs
+    // while the window is drawing.
     inline void fft(std::vector<std::complex<double>>& a, bool inverse)
     {
         const size_t n = a.size();
+        static thread_local std::vector<std::complex<double>> turns;   // e^(-2 pi i k / turns.size() / 2)
+        if (turns.size() < n / 2)
+        {
+            turns.resize(n / 2);
+            for (size_t k = 0; k < n / 2; ++k) turns[k] = std::polar(1.0, -2.0 * 3.14159265358979323846 * (double) k / (double) n);
+        }
         for (size_t i = 1, j = 0; i < n; ++i)
         {
             size_t bit = n >> 1;
@@ -18,19 +26,19 @@ namespace zerophase
             j ^= bit;
             if (i < j) std::swap(a[i], a[j]);
         }
+        const double sign = inverse ? -1.0 : 1.0;
         for (size_t len = 2; len <= n; len <<= 1)
         {
-            const std::complex<double> step = std::polar(1.0, (inverse ? 2.0 : -2.0) * 3.14159265358979323846 / (double) len);
+            const size_t half = len / 2, stride = turns.size() * 2 / len;
             for (size_t i = 0; i < n; i += len)
-            {
-                std::complex<double> w(1.0, 0.0);
-                for (size_t k = 0; k < len / 2; ++k, w *= step)
+                for (size_t k = 0; k < half; ++k)
                 {
-                    const auto u = a[i + k], v = a[i + k + len / 2] * w;
-                    a[i + k] = u + v;
-                    a[i + k + len / 2] = u - v;
+                    const double wr = turns[k * stride].real(), wi = sign * turns[k * stride].imag();
+                    auto &u = a[i + k], &v = a[i + k + half];
+                    const double vr = v.real() * wr - v.imag() * wi, vi = v.real() * wi + v.imag() * wr;
+                    v = { u.real() - vr, u.imag() - vi };
+                    u = { u.real() + vr, u.imag() + vi };
                 }
-            }
         }
     }
 

@@ -151,7 +151,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     setup(depth, depthL, "Depth");
     setup(smooth, smoothL, "Smooth");
     setup(offset, offsetL, "Offset");
-    setup(wave, waveL, "Audio view");
+    setup(wave, waveL, "Scope opacity");
     smooth.setTextValueSuffix(" ms");
 
     addAndMakeVisible(retrigger);
@@ -177,7 +177,6 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     reset.onClick = [this] { if (multibandOn()) mbPanel.resetCurve(); else curve.resetCurve(); };
     addAndMakeVisible(reset);
 
-    addAndMakeVisible(brand);
     addAndMakeVisible(themeBtn);
     addAndMakeVisible(fpsBtn);
     fpsBtn.onClick = [this] { setFrameRate(thirtyFps ? 60 : 30); };
@@ -198,15 +197,24 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
         if (triggerPopup != nullptr) { triggerPopup.reset(); return; }
         juce::Component::SafePointer<FreeLfoEditor> safe(this);
         triggerPopup = PresetMenu::openPanel(*this, triggerBtn, std::make_unique<TriggerPanel>(proc, laf),
-                                             [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->triggerPopup.reset(); }); });
+                                             [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->triggerPopup.reset(); }); }, true);
     };
     addAndMakeVisible(alignBtn);
-    alignBtn.setTooltip("Align: hold the sound back against the kick, or ring-modulate it with the kick");
+    alignBtn.setTooltip("Align: hold the sound back against the kick so the low ends add up");
     alignBtn.onClick = [this] {
         if (alignPopup != nullptr) { alignPopup.reset(); return; }
         juce::Component::SafePointer<FreeLfoEditor> safe(this);
         alignPopup = PresetMenu::openPanel(*this, alignBtn, std::make_unique<AlignPanel>(proc, laf),
                                            [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->alignPopup.reset(); }); });
+    };
+    addAndMakeVisible(fxBtn);
+    fxBtn.setTooltip("Kick FX: spectral duck and ring mod, both driven by the kick on the sidechain");
+    fxBtn.onClick = [this] {
+        if (fxPopup != nullptr) { fxPopup.reset(); curve.repaint(); return; }
+        juce::Component::SafePointer<FreeLfoEditor> safe(this);
+        fxPopup = PresetMenu::openPanel(*this, fxBtn, std::make_unique<KickFxPanel>(proc, laf),
+                                        [safe] { juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->fxPopup.reset(); }); },
+                                        true);   // at the right: the start of the kick, on the left of the graph, stays in view
     };
     addAndMakeVisible(undoBtn);
     addAndMakeVisible(redoBtn);
@@ -242,9 +250,12 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     depthA = std::make_unique<SA>(proc.apvts, "depth", depth);
     smoothA = std::make_unique<SA>(proc.apvts, "smooth", smooth);
     offsetA = std::make_unique<SA>(proc.apvts, "offset", offset);
+    depth.showPercent();
+    offset.showPercent();
     // The grey gain line follows these knobs: redraw as soon as one moves, even when no audio is running (idle = no redraws)
     for (auto* k : { &depth, &smooth, &offset }) k->onValueChange = [this] { curve.repaint(); };
     waveA = std::make_unique<SA>(proc.apvts, "waveOpacity", wave);
+    wave.showPercent();
     retrigA = std::make_unique<BA>(proc.apvts, "retrigger", retrigger);
     bezierA = std::make_unique<BA>(proc.apvts, "bezier", bezier);
     dotA = std::make_unique<BA>(proc.apvts, "dotted", dotBtn);
@@ -393,14 +404,42 @@ void FreeLfoEditor::bindRate()
     resized();
 }
 
+void FreeLfoEditor::updateTiming()
+{
+    const int slot = shownMb ? mbPanel.currentSlot() : 0;
+    const auto duration = slot == 0 ? proc.cycleSeconds.load() : proc.bandCycleSeconds[(size_t) slot - 1].load();
+    const int bpm = juce::roundToInt(proc.hostBpm.load() * 10.0);
+    const int cycle = juce::roundToInt(duration * 10000.0);
+    if (bpm == bpmTenths && cycle == cycleTenths) return;
+    bpmTenths = bpm;
+    cycleTenths = cycle;
+    repaint(tempoArea);
+}
+
 void FreeLfoEditor::paint(juce::Graphics& g)
 {
     // One surface for the whole instrument: no outer card. Thin lines mark off the top bar and the groups in the bars.
     g.fillAll(theme::window);
-    const int under = theme::size::top + theme::size::brandBar + theme::size::barGap / 2;
+    const int under = theme::size::top + theme::size::globalBar + theme::size::barGap / 2;
     g.setColour(theme::line);
     g.fillRect(0, under, getWidth(), 1);
     for (const auto& s : separators) g.fillRect(s);
+    if (! tempoArea.isEmpty() && cycleTenths > 0)
+    {
+        auto row = tempoArea;
+        g.setFont(fonts::mono(12.5f));
+        if (row.getWidth() >= 154)
+        {
+            g.setColour(theme::sub);
+            g.drawText(juce::String(bpmTenths * 0.1, 1) + " BPM", row.removeFromLeft(70), juce::Justification::centred);
+            g.setColour(theme::line);
+            g.fillRect(row.removeFromLeft(8).withSizeKeepingCentre(1, 12));
+        }
+        g.setColour(theme::text);
+        const auto time = cycleTenths >= 100000 ? juce::String(cycleTenths * 0.0001, 2) + " s"
+                                               : juce::String(cycleTenths * 0.1, 1) + " ms";
+        g.drawText(time, row, juce::Justification::centred);
+    }
 }
 
 FreeLfoEditor::~FreeLfoEditor()
@@ -417,7 +456,7 @@ void FreeLfoEditor::resized()
     namespace sz = theme::size;
     auto r = getLocalBounds().reduced(sz::edge, 0);
     r.removeFromTop(sz::top);
-    auto top = r.removeFromTop(sz::brandBar);
+    auto top = r.removeFromTop(sz::globalBar);
     r.removeFromTop(sz::barGap);
     auto tools = r.removeFromTop(sz::toolBar);
     r.removeFromTop(6);
@@ -430,15 +469,15 @@ void FreeLfoEditor::resized()
     };
 
     constexpr int together = 6; // controls that belong to one group
-    // ---- first bar, global:  MUVMNT LFO  ...  undo redo | fps, light/dark | bypass
-    // the name is gone (the host shows it): the bar's left side carries how the kick reaches the curve instead
-    brand.setVisible(false);
+    // ---- first bar, global:  Align, Trigger, Kick FX ... undo redo | fps, light/dark | bypass
     {
         alignBtn.setBounds(top.removeFromLeft(76));
         top.removeFromLeft(together);
         triggerBtn.setBounds(top.removeFromLeft(96));
         top.removeFromLeft(together);
-        retrigger.setBounds(top.removeFromLeft(toggleWidth("MIDI retrigger")));   // only shown in Hz mode, so it goes last
+        fxBtn.setBounds(top.removeFromLeft(92));
+        top.removeFromLeft(together);
+        if (retrigger.isVisible()) retrigger.setBounds(top.removeFromLeft(toggleWidth("MIDI retrigger")));
     }
     // printed words (and the undo / redo arrows) on the rail, grouped by space alone: no boxes
     bypassBtn.setBounds(top.removeFromRight(84));   // the top right corner, in both tabs
@@ -449,6 +488,9 @@ void FreeLfoEditor::resized()
     top.removeFromRight(2 * sz::groupGap);
     redoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
     undoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
+
+    tempoArea = top.getWidth() >= 80 ? top.withSizeKeepingCentre(top.getWidth() >= 162 ? 154 : 76, 26) : juce::Rectangle<int>();
+    updateTiming();
 
     // ---- second bar.  Left, how the sound is processed:  Single / Multiband, then (Multiband only) bands and type.
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset
@@ -472,6 +514,7 @@ void FreeLfoEditor::resized()
     snap.setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));   // beside the grid number it snaps to
     tools.removeFromRight(between);
     bezier.setBounds(tools.removeFromRight(wide).withSizeKeepingCentre(wide, 26));
+    if (! mb || ! narrow) divide(tools, true);
     // left of the bezier handles, the other switches for what the graph shows:  eye, playhead, kick, kick + output, phase warning
     for (juce::Component* button : std::initializer_list<juce::Component*> { &cancelBtn, &combinedBtn, &kickViewBtn, &playheadBtn, &hideCurveBtn })
     {
