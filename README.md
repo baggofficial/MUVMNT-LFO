@@ -8,7 +8,7 @@
 [![Framework: JUCE 8](https://img.shields.io/badge/framework-JUCE%208-8dc63f)](https://juce.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3da35d)](https://github.com/baggofficial/MUVMNT-LFO/blob/main/LICENSE)
 
-MUVMNT LFO is a free, open-source **volume shaper** for Windows and macOS (VST3), made by [BAGG](#about-bagg). Draw how your bass, pads or synths dip and come back up on each beat. You can start with a preset, draw your own curve or let the plugin build one from your kick.
+MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shaping on Windows and macOS. Made by [BAGG](#about-bagg).
 
 ## Download
 
@@ -16,13 +16,14 @@ MUVMNT LFO is a free, open-source **volume shaper** for Windows and macOS (VST3)
 
 **0.1.7 beta** · [Installation](#install) · [User guide](#using-it) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
 
-## Quick start
+## Features
 
-- **Get a pump going.** Put MUVMNT LFO on your bass, leave **Rate** at 1/4 and press play. Drag the point on the rising slope to the right for a longer dip. Turn down **Depth** for a gentler one. [Editing and controls](#using-it)
-- **Fit it to your kick.** [Route the kick to the sidechain](#sidechain-your-kick-fl-studio), play a few beats and press **Simple**. You can edit the result like any other curve. [Auto Curve options](#auto-curve)
-- **Duck just the low end.** Switch to **Multiband**, select each band you want to leave alone and set its **Depth** to zero. [Choosing a mode](#which-mode-should-i-use)
-
-> **In development for 0.1.8** · The screenshots and guide show the development build. [Trigger](#sidechain-trigger), [Align](#align) and [Kick FX](#kick-fx) are only in the development build.
+- [**Full Band and Multiband**](#which-mode-should-i-use) — One curve for the whole signal or separate curves for two or three frequency bands.
+- [**Sync, Hz and MIDI**](#timing-and-midi) — Tempo sync, free-running modulation and MIDI retrigger in Full Band Hz mode.
+- [**Audio trigger**](#sidechain-trigger) — Follows off-grid kicks, with optional Pre-duck to clear the attack.
+- [**Auto Curve**](#auto-curve) — Builds editable curves from your kick and bass. [Maximize](#maximize-full-band) accounts for peaks and cancellation.
+- [**Phase alignment**](#align) — Matches bass timing and polarity to the kick, once or on every hit.
+- [**Spectral duck and Ring mod**](#kick-fx) — Cuts competing frequencies from 30 to 400 Hz or modulates gain with the kick waveform.
 
 ![MUVMNT LFO, a free sidechain and LFO volume shaper VST3 plugin: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
 
@@ -119,7 +120,11 @@ Open **Kick FX** during playback to see both effects. The blue strip shows the s
 
 The bottom of the graph is silence and the top is full volume at 100% Depth. Double-click to add a point, drag to move it and use the handles to shape the rise or fall. **Presets** includes 20 factory shapes and 8 all-band presets. You can save your own and copy curves between instances.
 
+### Timing and MIDI
+
 **Rate** sets the length of one cycle. Sync follows your song from 8 bars down to 1/64, with dotted and triplet options. Hz runs freely from 0.01 to 40 Hz. Switching between them keeps the closest available speed. The top bar shows the cycle length in milliseconds and the host tempo when space allows.
+
+In Full Band Hz mode, **MIDI retrigger** restarts the curve on each MIDI note-on. This lets a separate MIDI pattern control the rhythm without an audio sidechain. When [Sidechain trigger](#sidechain-trigger) is active, audio hits take priority.
 
 **Depth** blends in the curve. **Smooth** softens abrupt changes. **Offset** shifts the curve within the cycle. **Scope opacity** changes only how strongly the waveforms show up.
 
@@ -307,7 +312,7 @@ If you're short on CPU, try **30 fps** in the top bar or close the window. The a
 <details>
 <summary><b>Measurements</b></summary>
 
-**Audio processing**, as a share of one CPU core, from the 0.1.8 development build on an Apple Silicon Mac (stereo, Release build, 512-sample blocks). It excludes drawing the window. "Editor open" means only the extra audio analysis that feeds the displays.
+**Audio processing**, as a share of one CPU core, measured with 0.1.8 on an Apple Silicon Mac (stereo, Release build, 512-sample blocks). It excludes drawing the window. "Editor open" means only the extra audio analysis that feeds the displays.
 
 | Mode | 44.1 kHz | 48 kHz | 96 kHz | 192 kHz |
 |---|---|---|---|---|
@@ -327,7 +332,7 @@ With 32-sample blocks at 48 kHz, Full Band used 0.052% of a core with the editor
 
 **The open window:** in an earlier test on an Apple M1 Pro with audio running, a test program showing it at the default size used about **24% of one core in Full Band** and **30% in 3-band Multiband** at 60 fps, or about 15 to 16% and 24% at 30 fps (whole process, audio included; two runs each, with other programs running). Closing the window removes this cost. It has **not been measured on Windows**, which draws differently.
 
-**Size:** the macOS development build is about 6 MB for Apple Silicon. The download holds both Apple Silicon and Intel versions and is about 10 MB unzipped.
+**Size:** the macOS VST3 is about 6 MB for Apple Silicon. The download holds both Apple Silicon and Intel versions and is about 10 MB unzipped.
 
 </details>
 
