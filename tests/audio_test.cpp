@@ -95,19 +95,30 @@ static Stereo sine(size_t n, double hz, double sr, float amp = 0.5f)
 
 static Stereo dc(size_t n, float v) { return { Sig(n, v), Sig(n, v) }; }
 
-static float maxAbs(const Sig& a, size_t from = 0)
+// A missing range or a NaN must never look like a perfect null (or a real signal difference).
+static float peakMagnitude(const Sig& a, const Sig* reference, size_t from)
 {
-    float m = 0.f;
-    for (size_t i = from; i < a.size(); ++i) m = std::max(m, std::fabs(a[i]));
-    return m;
+    if (from >= a.size() || (reference && reference->size() != a.size()))
+    {
+        check(false, "audio comparison needs a nonempty range and matching lengths");
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    float peak = 0.f;
+    for (size_t i = from; i < a.size(); ++i)
+    {
+        const float v = reference ? a[i] - (*reference)[i] : a[i];
+        if (! std::isfinite(v))
+        {
+            check(false, fmt("non-finite sample in audio comparison at %zu", i));
+            return std::numeric_limits<float>::quiet_NaN();
+        }
+        peak = std::max(peak, std::fabs(v));
+    }
+    return peak;
 }
 
-static float maxDiff(const Sig& a, const Sig& b, size_t from = 0)
-{
-    float m = 0.f;
-    for (size_t i = from; i < std::min(a.size(), b.size()); ++i) m = std::max(m, std::fabs(a[i] - b[i]));
-    return m;
-}
+static float maxAbs(const Sig& a, size_t from = 0) { return peakMagnitude(a, nullptr, from); }
+static float maxDiff(const Sig& a, const Sig& b, size_t from = 0) { return peakMagnitude(a, &b, from); }
 
 static double rms(const Sig& a, size_t from = 0)
 {
@@ -1055,10 +1066,12 @@ static void testRobustness()
         check(allFinite(out[0]) && allFinite(out[1]), "65536-sample blocks (multiband)");
     }
     {
-        Rig r;
+        Rig r, control;
+        const auto in = noise(8192, 14);
+        r.render(in); control.render(in);
         juce::AudioBuffer<float> empty(2, 0); juce::MidiBuffer midi;
         r.p.processBlock(empty, midi);
-        check(true, "a zero-length block is accepted");
+        check(r.render(in) == control.render(in), "a zero-length block leaves subsequent stereo audio unchanged");
     }
     for (double sr : { 22050.0, 44100.0, 88200.0, 96000.0, 176400.0, 192000.0 })
     {
@@ -1491,6 +1504,7 @@ static void testSidechainTrigger()
         { ScRig t; setup(t, false); t.r.param("trigger", 0.f); t.r.param("trigPre", 10.f); t.r.p.updateLatency();
           check(t.r.p.getLatencySamples() == 0, "pre-duck with the trigger off: no latency"); }
         // Linear phase: a pre-duck costs no extra latency, the trigger just listens earlier than the audio is delayed
+        size_t linearLatency = 0;
         for (const float preMs : { 0.f, 10.f })
         {
             ScRig t; setup(t, true, 2); t.r.allCurves(dip); t.r.param("trigPre", preMs); t.r.p.updateLatency();
@@ -1500,7 +1514,9 @@ static void testSidechainTrigger()
             auto level = [&](size_t from, size_t len) { double a = 0; for (size_t i = from; i < from + len; ++i) a += (double) out[0][i] * out[0][i]; return std::sqrt(a / (double) len); };
             const size_t s0 = at[2];
             const double before = level(s0 + D - 2400, 1200), atKick = level(s0 + D, 100);
-            check(D > 0 && (size_t) t.r.p.getLatencySamples() == D, "Linear phase: the latency stays its own with a pre-duck", fmt("%zu samples", D));
+            if (preMs == 0.f) linearLatency = D;
+            else check(linearLatency > 0 && D == linearLatency, "Linear phase: Pre-duck adds no latency",
+                       fmt("without %zu samples, with %zu", linearLatency, D));
             check(preMs > 0.f ? atKick < 0.15 * before : atKick > 0.3 * before,
                   preMs > 0.f ? "Linear phase, pre-duck 10 ms: the sound is already down when the kick arrives" : "Linear phase, pre-duck 0: the duck starts with the kick",
                   fmt("before %.3f, at the kick %.3f", before, atKick));
@@ -2768,6 +2784,27 @@ static void testSpectraAndAdaptive()
         check(linearAlone > 0 && t.r.p.getLatencySamples() == linearAlone, "Linear phase: Adaptive adds nothing to its own delay", fmt("%d with, %d without", t.r.p.getLatencySamples(), linearAlone));
     }
 
+    {   // Only the click crosses the threshold. The quieter body still gives Adaptive a tail to measure.
+        auto sc = kicks(n, { 14400 }, sr, 0.15f);
+        for (auto& channel : sc) channel[14400] = 0.95f;
+        const auto bass = sineWave(n, sr, 50.0, 0.003, 0.5f);
+        for (bool full : { false, true })
+        {
+            ScRig t(sr);
+            t.r.param("trigger", 1.f);
+            t.r.param("adaptive", 1.f);
+            t.r.param("trigThresh", -12.f);
+            t.r.param("trigFull", full ? 1.f : 0.f);
+            t.render(bass, sc, { 512 });
+            const auto hits = t.r.p.trigHits.load();
+            const float delay = t.r.p.adaptReadMs.load();
+            check(full ? hits == 1 && delay >= 0.f : hits == 0 && delay < 0.f,
+                  full ? "Full band: Trigger and Adaptive both catch the click"
+                       : "Low-pass: Trigger and Adaptive both ignore the click",
+                  fmt("%u hits, Adaptive delay %.3f ms", hits, delay));
+        }
+    }
+
     {   // Adaptive and a curve locked to the song: the curve moves with the late audio; a pre-duck moves it ahead again, with no extra latency
         auto make = [&](bool adaptive, float preMs) {
             auto t = std::make_unique<ScRig>();
@@ -2816,21 +2853,6 @@ static void testSpectraAndAdaptive()
         t.render(flat, none, { 512 });
         const auto settled = t.render(flat, none, { 512 });
         check(maxDiff(settled[0], flat[0]) == 0.f, "Adaptive off: back to the plain sound, bit for bit");
-        t.r.param("adaptive", 1.f); t.r.p.updateLatency();
-        t.r.p.apvts.getParameter("trigThresh");   // (the detector uses the trigger's threshold and hold-off)
-        const auto in = sineWave(512, sr, 80.0, 0.0, 0.4f);
-        juce::AudioBuffer<float> buf(4, 512); juce::MidiBuffer midi;
-        const auto kk = kicks(512 * 700, { 100, 20000, 40000, 60000, 80000, 100000 }, sr);
-        auto fill = [&](int block) {
-            for (int k = 0; k < 512; ++k)
-                for (int ch = 0; ch < 4; ++ch)
-                    buf.setSample(ch, k, ch < 2 ? in[0][(size_t) k] : kk[0][(size_t) block * 512 + (size_t) k]);
-        };
-        for (int i = 0; i < 100; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
-        t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
-        for (int i = 100; i < 700; ++i) { fill(i); t.r.p.processBlock(buf, midi); }
-        g_countAllocs = false; t_isAudioThread = false;
-        check(g_allocs.load() == 0, "Adaptive and Spectral duck allocate nothing on the audio thread", fmt("%ld allocations", g_allocs.load()));
     }
 }
 
@@ -2963,7 +2985,11 @@ static void testNewFeaturesRobust()
                 juce::AudioProcessor::BusesLayout layout;
                 layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo() };
                 layout.outputBuses = { juce::AudioChannelSet::stereo() };
-                if (! r.p.setBusesLayout(layout)) continue;
+                if (! r.p.setBusesLayout(layout))
+                {
+                    check(false, fmt("%s, %.0f Hz, block %d: sidechain layout rejected", names[feature], sr, block));
+                    continue;
+                }
                 r.p.prepareToPlay(sr, block);
                 r.param("trigger", 1.f); r.param("trigPre", 5.f);
                 if (feature == 0 || feature == 4) r.param("alignMs", 6.f);
@@ -2974,15 +3000,18 @@ static void testNewFeaturesRobust()
                 if (feature == 5) r.p.alignStart();
                 const double beat = 60.0 / kTestBpm;
                 long n = 0; bool finite = true; float peak = 0.f;
-                auto run = [&](int blocks) {
+                // Include the first hit and the entire one-second Auto align capture in the allocation check.
+                const int blocks = (int) std::ceil(sr * 1.1 / block);
+                {
                     juce::AudioBuffer<float> buf(4, block); juce::MidiBuffer midi;
+                    t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
                     for (int b = 0; b < blocks; ++b)
                     {
                         for (int i = 0; i < block; ++i, ++n)
                         {
                             const double into = std::fmod((double) n / sr, beat);
                             const float k = (float) (std::sin(2.0 * juce::MathConstants<double>::pi * 55.0 * into) * std::exp(-into / 0.1));
-                            const float s = 0.4f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 110.0 * (double) n / sr);
+                            const float s = 0.4f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 55.0 * (double) n / sr);
                             buf.setSample(0, i, s); buf.setSample(1, i, s); buf.setSample(2, i, k); buf.setSample(3, i, k);
                         }
                         r.p.processBlock(buf, midi);
@@ -2994,17 +3023,18 @@ static void testNewFeaturesRobust()
                                 peak = std::max(peak, std::fabs(v));
                             }
                     }
-                };
-                run((int) (sr * 2.0 / block));
-                t_isAudioThread = true; g_allocs = 0; g_otherThreadAllocs = 0; g_countAllocs = true;
-                run((int) (sr * 1.0 / block));
-                g_countAllocs = false; t_isAudioThread = false;
-                check(finite && peak < 2.f && g_allocs.load() == 0,
-                      fmt("%s, %.0f Hz, blocks of %d: finite, not louder than the input, no allocations", names[feature], sr, block),
-                      fmt("finite %d, peak %.2f, %ld allocations", (int) finite, peak, g_allocs.load()));
+                    g_countAllocs = false; t_isAudioThread = false;
+                }
+                const bool aligned = feature == 5 ? r.p.alignState() == FreeLfoProcessor::alignReady
+                                   : (feature != 3 && feature != 4) || r.p.adaptReadMs.load() >= 0.f;
+                const auto hits = r.p.trigHits.load();
+                check(finite && peak > 0.1f && peak <= 0.4001f && hits >= 2 && aligned && g_allocs.load() == 0,
+                      fmt("%s, %.0f Hz, blocks of %d: kicks detected, signal present and bounded, no C++ allocations", names[feature], sr, block),
+                      fmt("finite %d, peak %.5f, %u hits, alignment ok %d, %ld allocations", (int) finite, peak, hits, (int) aligned, g_allocs.load()));
             }
     {   // the new settings are saved and come back; a project from before them loads with them off
         Rig a;
+        a.param("ringLen", 90.f); a.param("ringSens", 0.75f); a.param("trigger", 1.f);
         a.param("alignMs", 7.5f); a.param("ringAmt", 0.6f); a.param("ringSmooth", 0.3f); a.param("adaptive", 1.f);
         a.param("spectraAmt", 0.7f); a.param("spectraLen", 220.f); a.param("trigFull", 1.f); a.param("trigPre", 9.f);
         juce::MemoryBlock saved; a.p.getStateInformation(saved);
@@ -3012,19 +3042,26 @@ static void testNewFeaturesRobust()
         auto get = [](Rig& x, const char* id) { return x.p.apvts.getRawParameterValue(id)->load(); };
         check(std::fabs(get(b, "alignMs") - 7.5f) < 0.01f && std::fabs(get(b, "ringAmt") - 0.6f) < 0.01f && get(b, "adaptive") > 0.5f
               && std::fabs(get(b, "spectraAmt") - 0.7f) < 0.01f && std::fabs(get(b, "spectraLen") - 220.f) < 0.5f && get(b, "trigFull") > 0.5f
+              && std::fabs(get(b, "ringLen") - 90.f) < 0.5f && std::fabs(get(b, "ringSens") - 0.75f) < 0.001f
+              && std::fabs(get(b, "ringSmooth") - 0.3f) < 0.001f && get(b, "trigger") > 0.5f
               && std::fabs(get(b, "trigPre") - 9.f) < 0.01f, "Align, Ring mod, Spectral duck, Adaptive, Full band and Pre-duck survive a save and load");
         // an old project: the state with those settings removed
         auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), (int) saved.getSize());
         bool ok = xml != nullptr;
         if (ok)
         {
-            const juce::StringArray gone { "alignMs", "ringAmt", "ringSmooth", "adaptive", "spectraAmt", "spectraLen", "trigFull" };
+            const juce::StringArray gone { "trigger", "trigPre", "trigHold", "trigThresh", "ringLen", "ringSens", "alignMs", "ringAmt", "ringSmooth", "adaptive", "spectraAmt", "spectraLen", "trigFull" };
             for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
                 if (auto* c = xml->getChildElement(i); c->hasTagName("PARAM") && gone.contains(c->getStringAttribute("id"))) xml->removeChildElement(c, true);
             juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary(*xml, old);
-            Rig c; c.p.setStateInformation(old.getData(), (int) old.getSize());
-            check(get(c, "alignMs") == 0.f && get(c, "ringAmt") == 0.f && get(c, "adaptive") < 0.5f && get(c, "spectraAmt") == 0.f && get(c, "trigFull") < 0.5f,
-                  "a project from before them loads with all of them off");
+            // Reuse the populated instance so stale values cannot hide behind fresh defaults.
+            b.p.setStateInformation(old.getData(), (int) old.getSize());
+            for (const auto& id : gone)
+            {
+                auto* param = b.p.apvts.getParameter(id);
+                ok = ok && param && std::fabs(param->getValue() - param->getDefaultValue()) < 1e-5f;
+            }
+            check(ok && b.p.wantedLatency() == 0, "loading a pre-Trigger project resets the newer settings and removes their latency");
         }
         else check(false, "state could be read as XML for the old-project check");
     }

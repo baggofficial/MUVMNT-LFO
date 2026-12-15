@@ -1111,6 +1111,7 @@ void FreeLfoProcessor::adaptFeed(const juce::AudioBuffer<float>& main, const flo
     long long adaptWritten = streamPos;
     adaptDet.setThresholdDb(readParam(pTrigThresh, -24.f));
     adaptDet.setHoldMs(readParam(pTrigHold, 60.f));
+    adaptDet.setFullBand(readParam(pTrigFull, 0.f) > 0.5f);
     for (int i = 0; i < n; ++i)
     {
         float x = 0.f, k = 0.f;

@@ -2266,7 +2266,7 @@ static void readmeShots(const juce::File& dir)
 
 int main(int argc, char** argv)
 {
-    bool kickButtonOk = true;
+    bool buttonsOk = true;
     setenv("FREELFO_NO_PREFS", "1", 1); // never touch the user's saved light / dark preference
     juce::ScopedJuceInitialiser_GUI init;
     const juce::File dir(argc > 1 ? argv[1] : ".");
@@ -2377,6 +2377,7 @@ int main(int argc, char** argv)
                 play("cancel_off.png");
                 if (marks != nullptr) marks->triggerClick();
                 settle(*qe, 300);
+                buttonsOk = buttonsOk && marks != nullptr && q.showCancel.load();
                 std::printf("phase warning button switches the marking: %s\n", marks != nullptr && q.showCancel.load() ? "ok" : "FAILED");
                 play("cancel_normal.png");
                 setParam(q, "polarity", 1.f);
@@ -2412,9 +2413,10 @@ int main(int argc, char** argv)
                     ok = ok && is(mbOn ? View::whole : View::shown, true, false);
                     if (mbOn) dynamic_cast<FreeLfoEditor&>(*qe).selectBandForSnapshot(0); // the checks below work on the low band
                     settle(*qe, 300);
+                    buttonsOk = buttonsOk && ok;
                     std::printf("kick view button, %s: goes through its views %s\n", tab.toRawUTF8(), ok ? "ok" : "FAILED");
                 }
-                else std::printf("kick view button, %s: FAILED (not found)\n", tab.toRawUTF8());
+                else { buttonsOk = false; std::printf("kick view button, %s: FAILED (not found)\n", tab.toRawUTF8()); }
             }
             { // kick + output, and the curve hidden, in this tab
                 CombinedViewButton* combined = nullptr;
@@ -2492,6 +2494,7 @@ int main(int argc, char** argv)
                             head->triggerClick(); snapBtn->triggerClick(); settle(*qe, 200);
                             good = good && ! q.hidePlayhead.load() && ! snapBtn->getToggleState();
                         }
+                        buttonsOk = buttonsOk && good;
                         std::printf("snap and playhead buttons, %s: %s\n", tab.toRawUTF8(), good ? "ok" : "FAILED");
                     }
                     if (mbOn) // the fullest top bar there is: Dynamic EQ in the smallest window
@@ -2504,10 +2507,11 @@ int main(int argc, char** argv)
                         qe->setSize(960, 610);
                         settle(*qe, 300);
                     }
+                    buttonsOk = buttonsOk && both && back && untouched;
                     std::printf("view buttons, %s: switch %s, hidden curve can't be edited %s\n", tab.toRawUTF8(),
                                 both && back ? "ok" : "FAILED", untouched ? "ok" : "FAILED");
                 }
-                else std::printf("view buttons, %s: FAILED (not found)\n", tab.toRawUTF8());
+                else { buttonsOk = false; std::printf("view buttons, %s: FAILED (not found)\n", tab.toRawUTF8()); }
             }
 
             // the Safe and Precise buttons: press each with a kick on the sidechain, at full depth, and look at the result
@@ -2515,7 +2519,13 @@ int main(int argc, char** argv)
                 auto* window = dynamic_cast<FreeLfoEditor*>(qe.get());
                 std::vector<KickButton*> chips;
                 for (auto* child : window->getChildren()) if (auto* b = dynamic_cast<KickButton*>(child)) chips.push_back(b);
-                bool clear = chips.size() == 3;
+                if (chips.size() != 3)
+                {
+                    std::printf("Auto Curve buttons: FAILED (expected three)\n");
+                    buttonsOk = false;
+                    continue;
+                }
+                bool clear = true;
                 for (auto* chip : chips) // one-off actions: never a button that stays switched on
                     clear = clear && ! chip->getClickingTogglesState() && ! chip->getToggleState();
                 for (const auto size : { juce::Point<int> { 880, 500 }, juce::Point<int> { 2000, 1300 }, juce::Point<int> { 960, 610 } })
@@ -2569,7 +2579,7 @@ int main(int argc, char** argv)
                     {
                         std::printf("Maximize button, %s: %s %s\n", mbOn ? "multiband" : "single", mbOn ? "greyed out" : "available",
                                     chip->isEnabled() != mbOn ? "ok" : "FAILED");
-                        kickButtonOk = kickButtonOk && chip->isEnabled() != mbOn;
+                        buttonsOk = buttonsOk && chip->isEnabled() != mbOn;
                         if (mbOn) continue;
                     }
                     const auto beforeFit = q.getEnvelope(slot).serialize();
@@ -2581,7 +2591,7 @@ int main(int argc, char** argv)
                     save(qe->createComponentSnapshot(qe->getLocalBounds(), true, 1.0f), dir.getChildFile(name));
                     std::printf("%s button, %s: clear of other controls %s, makes a curve without a popup %s  (%d points)\n", chip->kind == KickButton::Kind::detailed ? "Detailed" : chip->kind == KickButton::Kind::simple ? "Simple" : "Maximize",
                                 mbOn ? "multiband" : "single", clear ? "ok" : "FAILED", made ? "ok" : "FAILED", (int) q.getEnvelope(slot).points.size());
-                    kickButtonOk = kickButtonOk && clear && made;
+                    buttonsOk = buttonsOk && clear && made;
                 }
                 if (! mbOn) // Maximize's two messages, in the narrowest window: they must be readable
                 {
@@ -2619,7 +2629,7 @@ int main(int argc, char** argv)
                 const bool cleared = window->currentNote().isEmpty();
                 std::printf("kick buttons, %s: a refusal says why %s, the next success clears it %s\n", mbOn ? "multiband" : "single",
                             explains ? "ok" : "FAILED", cleared ? "ok" : "FAILED");
-                kickButtonOk = kickButtonOk && explains && cleared;
+                buttonsOk = buttonsOk && explains && cleared;
                 q.setPlayHead(nullptr);
             }
         }
@@ -2766,18 +2776,24 @@ int main(int argc, char** argv)
         ed2.setBounds(0, 0, 400, 300);
         save(ed2.createComponentSnapshot(ed2.getLocalBounds(), true, 2.0f), dir.getChildFile("steep_end.png"));
     }
-    const bool a = handleNudgeRegression() && edgeHandleRegression(dir) && rejoinHandleRegression() && hiddenHandleRegression() && viewLabelRegression();
-    const bool b = hideShowRegression();
-    const bool c = newPointRegression();
-    const bool d = endHandleRegression();
-    const bool f = seamRegression();
-    const bool g = snapRegression();
-    const bool h = rateReadoutRegression();
-    const bool k = gridStopsRegression();
-    const bool m = themeRegression();
-    const bool n = offsetPreviewRegression(dir);
-    const bool o = headerRegression();
-    const bool q = gridContrastRegression();
+    // Run every group even if an earlier check failed.
+    bool passed = buttonsOk;
+    passed &= handleNudgeRegression();
+    passed &= edgeHandleRegression(dir);
+    passed &= rejoinHandleRegression();
+    passed &= hiddenHandleRegression();
+    passed &= viewLabelRegression();
+    passed &= hideShowRegression();
+    passed &= newPointRegression();
+    passed &= endHandleRegression();
+    passed &= seamRegression();
+    passed &= snapRegression();
+    passed &= rateReadoutRegression();
+    passed &= gridStopsRegression();
+    passed &= themeRegression();
+    passed &= offsetPreviewRegression(dir);
+    passed &= headerRegression();
+    passed &= gridContrastRegression();
     {   // the preset popup, rendered headless
         PaperLookAndFeel laf;
         FreeLfoProcessor pp;
@@ -2814,14 +2830,29 @@ int main(int argc, char** argv)
             }
         }
     }
-    const bool rz = resizeRegression() && labelRegression() && resetClickRegression() && hostMenuRegression() && pointLimitRegression() && loudScopeRegression();
-    const bool un = undoRegression() && presetRegression() && handleSnapRegression() && deletePointRegression();
+    passed &= resizeRegression();
+    passed &= labelRegression();
+    passed &= resetClickRegression();
+    passed &= hostMenuRegression();
+    passed &= pointLimitRegression();
+    passed &= loudScopeRegression();
+    passed &= undoRegression();
+    passed &= presetRegression();
+    passed &= handleSnapRegression();
+    passed &= deletePointRegression();
     designShots(dir);
     menuShots(dir);
-    const bool volumesOk = bandVolumeRegression(dir);
-    const bool metersOk = levelMeterRegression(dir);
-    const bool captionsOk = linkCaptionRegression();
-    const bool glowOk = kickGlowRegression(dir);
-    const bool polarityOk = polarityButtonRegression();
-    return polarityOk && glowOk && captionsOk && metersOk && volumesOk && modeSelectorRegression() && rateControlsRegression(dir) && kickButtonOk && frameRateRegression(dir) && engineMenuRegression() && triggerPanelRegression(dir) && alignPanelRegression(dir) && triggerMarkerRegression(dir) && un && a && b && c && d && f && g && h && k && m && n && o && q && rz ? 0 : 1;
+    passed &= bandVolumeRegression(dir);
+    passed &= levelMeterRegression(dir);
+    passed &= linkCaptionRegression();
+    passed &= kickGlowRegression(dir);
+    passed &= polarityButtonRegression();
+    passed &= modeSelectorRegression();
+    passed &= rateControlsRegression(dir);
+    passed &= frameRateRegression(dir);
+    passed &= engineMenuRegression();
+    passed &= triggerPanelRegression(dir);
+    passed &= alignPanelRegression(dir);
+    passed &= triggerMarkerRegression(dir);
+    return passed ? 0 : 1;
 }

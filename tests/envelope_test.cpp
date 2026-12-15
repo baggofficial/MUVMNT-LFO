@@ -780,8 +780,8 @@ int main()
         Envelope pinned;
         pinned.points = { { 0.f, 1.f }, { 0.04f, 0.f }, { 0.4f, 1.f }, { 1.f, 1.f } };
         const std::string plain = pinned.serialize();
-        assert(plain.find(",1;") == std::string::npos || plain.find(",1;") != std::string::npos);   // (a 1 can appear as a value; the check below is the real one)
         // a curve with no pinned point is written exactly as before (nothing extra)
+        assert(std::count(plain.begin(), plain.end(), ',') == 7 * (int) pinned.points.size());
         Envelope noPin = Envelope::deserialize(plain);
         assert(noPin.serialize() == plain);
         for (const auto& pt : noPin.points) assert(! pt.kick);
