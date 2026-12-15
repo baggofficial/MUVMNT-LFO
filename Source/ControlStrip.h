@@ -60,11 +60,11 @@ namespace controls
         triplet.toFront(false);
     }
 
-    // A link switch sits right after its knob's caption: "DEPTH [chain]" reads as "Depth, linked"
+    // A link switch sits right after its knob's caption: "Depth [chain]" reads as "Depth, linked"
     inline void placeChain(juce::Component& chain, const juce::Label& caption)
     {
         juce::GlyphArrangement text;
-        text.addLineOfText(fonts::dialCaption(), caption.getText().toUpperCase(), 0.f, 0.f);
+        text.addLineOfText(fonts::dialCaption(), caption.getText(), 0.f, 0.f);
         const int width = (int) std::ceil(text.getBoundingBox(0, -1, true).getWidth());
         chain.setBounds(caption.getBounds().getCentreX() + width / 2 + 3, caption.getY() - 1, 18, 18);
     }

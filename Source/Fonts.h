@@ -40,7 +40,7 @@ namespace fonts
     inline juce::Font cond(float size)     { return juce::Font(juce::FontOptions(condFace()).withHeight(size)); }
     inline juce::Font condBold(float size) { return juce::Font(juce::FontOptions(condBoldFace()).withHeight(size)); }
 
-    inline juce::Font dialCaption() { return condBold(13.5f).withExtraKerningFactor(0.06f); }
+    inline juce::Font dialCaption() { return juce::Font(juce::FontOptions(semiboldFace()).withHeight(13.5f)); }
 
     inline juce::Font mono(float size)     { return juce::Font(juce::FontOptions(monoFace()).withHeight(size)); }
     inline juce::Font monoBold(float size) { return juce::Font(juce::FontOptions(monoBoldFace()).withHeight(size)); }

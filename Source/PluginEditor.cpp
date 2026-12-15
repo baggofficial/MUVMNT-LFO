@@ -404,18 +404,6 @@ void FreeLfoEditor::bindRate()
     resized();
 }
 
-void FreeLfoEditor::updateTiming()
-{
-    const int slot = shownMb ? mbPanel.currentSlot() : 0;
-    const auto duration = slot == 0 ? proc.cycleSeconds.load() : proc.bandCycleSeconds[(size_t) slot - 1].load();
-    const int bpm = juce::roundToInt(proc.hostBpm.load() * 10.0);
-    const int cycle = juce::roundToInt(duration * 10000.0);
-    if (bpm == bpmTenths && cycle == cycleTenths) return;
-    bpmTenths = bpm;
-    cycleTenths = cycle;
-    repaint(tempoArea);
-}
-
 void FreeLfoEditor::paint(juce::Graphics& g)
 {
     // One surface for the whole instrument: no outer card. Thin lines mark off the top bar and the groups in the bars.
@@ -424,22 +412,6 @@ void FreeLfoEditor::paint(juce::Graphics& g)
     g.setColour(theme::line);
     g.fillRect(0, under, getWidth(), 1);
     for (const auto& s : separators) g.fillRect(s);
-    if (! tempoArea.isEmpty() && cycleTenths > 0)
-    {
-        auto row = tempoArea;
-        g.setFont(fonts::mono(12.5f));
-        if (row.getWidth() >= 154)
-        {
-            g.setColour(theme::sub);
-            g.drawText(juce::String(bpmTenths * 0.1, 1) + " BPM", row.removeFromLeft(70), juce::Justification::centred);
-            g.setColour(theme::line);
-            g.fillRect(row.removeFromLeft(8).withSizeKeepingCentre(1, 12));
-        }
-        g.setColour(theme::text);
-        const auto time = cycleTenths >= 100000 ? juce::String(cycleTenths * 0.0001, 2) + " s"
-                                               : juce::String(cycleTenths * 0.1, 1) + " ms";
-        g.drawText(time, row, juce::Justification::centred);
-    }
 }
 
 FreeLfoEditor::~FreeLfoEditor()
@@ -488,9 +460,6 @@ void FreeLfoEditor::resized()
     top.removeFromRight(2 * sz::groupGap);
     redoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
     undoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
-
-    tempoArea = top.getWidth() >= 80 ? top.withSizeKeepingCentre(top.getWidth() >= 162 ? 154 : 76, 26) : juce::Rectangle<int>();
-    updateTiming();
 
     // ---- second bar.  Left, how the sound is processed:  Single / Multiband, then (Multiband only) bands and type.
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset

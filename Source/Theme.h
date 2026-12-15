@@ -3,7 +3,7 @@
 // drawing code.
 //
 // The one rule behind the colours: HUE MEANS SOMETHING. Coral, teal and blue are the low, mid and high bands, gold is
-// the kick and main dials, cyan and violet identify the Kick FX traces, and meters go green, yellow, red.
+// the kick and pinned points, cyan and violet identify the Kick FX traces, and meters go green, yellow, red.
 //
 // The colours are variables that setDark() reassigns, so everything that draws with theme::xxx follows.
 #include <juce_graphics/juce_graphics.h>
@@ -30,9 +30,8 @@ namespace theme
     inline juce::Colour accent;   // "on" and "selected", and the Single curve: neutral on purpose
     inline juce::Colour onAccent; // text and marks on top of accent
     inline juce::Colour amber;    // the sidechain kick, and warnings
-    inline juce::Colour handle;   // curve tangent handles
-    inline juce::Colour dialTop, dialBottom; // knob faces
-    inline juce::Colour dialTrack;            // the whole range of a knob, behind its value
+    inline juce::Colour handle;   // pinned points and kick markers
+    inline const juce::Colour bezierHandle { 0xff64b4f5 };
 
     // ---- the graph's grid (opaque: it must read the same under every waveform)
     inline juce::Colour gridStrong; // quarters of the cycle, the middle and the edges
@@ -52,26 +51,25 @@ namespace theme
     struct Palette
     {
         juce::uint32 window, bg, panel, raised, line, track, text, sub, muted, accent, onAccent, amber, handle,
-                     dialTop, dialBottom, dialTrack, gridStrong, gridFine, lit, knob, knobRim, pointer, keycap, onKeycap;
+                     gridStrong, gridFine, lit, knob, knobRim, pointer, keycap, onKeycap;
     };
-    // dialTop is a knob's skirt, knob its cap
-    inline const Palette darkPalette {   // warm graphite
-        0xff1f1d1b, 0xff141311, 0xff24221f, 0xff2d2a27, 0xff36332e, 0xff2c2a26, 0xffece6dc, 0xffa8a196, 0xff6b665e,
-        0xffece6dc, 0xff1a1816, 0xfff2c94c, 0xfff2c94c,
-        0xff302d29, 0xff302d29, 0xff4a463f, 0xff3e3a35, 0xff272522,
-        0xffece6dc, 0xff46423c, 0xff5a554d, 0xffece6dc, 0xff2d2a27, 0xffece6dc };   // lit: neutral, yellow is kept for editing
+    inline const Palette darkPalette {   // graphite, with warm ivory knobs
+        0xff212224, 0xff141517, 0xff292a2d, 0xff353639, 0xff3d3f42, 0xff303135, 0xfff0f0ee, 0xffb5b6b9, 0xff828489,
+        0xffece6dc, 0xff191a1c, 0xfff2c94c, 0xfff2c94c,
+        0xff3d3e40, 0xff26272a,
+        0xfff0f0ee, 0xffd7d1c4, 0xff606165, 0xff201e1b, 0xff303135, 0xfff0f0ee };
     inline const Palette lightPalette {  // warm light grey
         0xffd9d6cf, 0xffcac6bd, 0xffd9d6cf, 0xffe7e4dd, 0xffb3afa6, 0xffc4c0b7, 0xff151515, 0xff4f4c46, 0xff858178,
         0xff151515, 0xfff0ede6, 0xffc99700, 0xffd49d00,
-        0xff2b2a28, 0xff2b2a28, 0xff8c887f, 0xffa7a399, 0xffb9b5ac,
-        0xff151515, 0xff3a3835, 0xff4a4844, 0xfff2f2f2, 0xff2b2a28, 0xfff0ede6 };
+        0xffa7a399, 0xffb9b5ac,
+        0xff151515, 0xff34312e, 0xff4a4844, 0xfff0ede6, 0xff2b2a28, 0xfff0ede6 };
 
     inline void applyPalette(const Palette& p)
     {
         auto c = [](juce::uint32 v) { return juce::Colour(v); };
         window = c(p.window); bg = c(p.bg); panel = c(p.panel); raised = c(p.raised); line = c(p.line); track = c(p.track);
         text = c(p.text); sub = c(p.sub); muted = c(p.muted); accent = c(p.accent); onAccent = c(p.onAccent);
-        amber = c(p.amber); handle = c(p.handle); dialTop = c(p.dialTop); dialBottom = c(p.dialBottom); dialTrack = c(p.dialTrack);
+        amber = c(p.amber); handle = c(p.handle);
         gridStrong = c(p.gridStrong); gridFine = c(p.gridFine); lit = c(p.lit); knob = c(p.knob); knobRim = c(p.knobRim);
         pointer = c(p.pointer); keycap = c(p.keycap); onKeycap = c(p.onKeycap);
     }

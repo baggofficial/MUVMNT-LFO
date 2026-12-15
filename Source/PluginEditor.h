@@ -72,9 +72,6 @@ private:
     std::unique_ptr<juce::ParameterAttachment> clipA;
     BypassButton bypassBtn;        // top right, beside Reset
     juce::TextButton dotBtn { juce::String::fromUTF8("\xE2\x80\xA2") }, tripBtn { "3" }; // dotted / triplet, like Xfer's LFO Tool
-    juce::Rectangle<int> tempoArea;
-    int bpmTenths = 0, cycleTenths = 0;
-    void updateTiming();
     std::vector<juce::Rectangle<int>> separators; // thin lines between the groups of the two bars (set by resized())
     ThemeToggle themeBtn;
     FrameRateButton fpsBtn;        // left of the light / dark button
@@ -106,7 +103,6 @@ private:
     void setMultiband(bool on);
     void timerCallback() override // automation / project load changed "mb" or the dotted / triplet switches
     {
-        updateTiming();
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
         triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);

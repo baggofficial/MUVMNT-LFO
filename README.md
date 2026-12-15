@@ -122,7 +122,7 @@ The bottom of the graph is silence and the top is full volume at 100% Depth. Dou
 
 ### Timing and MIDI
 
-**Rate** sets the length of one cycle. Sync follows your song from 8 bars down to 1/64, with dotted and triplet options. Hz runs freely from 0.01 to 40 Hz. Switching between them keeps the closest available speed. The top bar shows the cycle length in milliseconds and the host tempo when space allows.
+**Rate** sets the length of one cycle. Sync follows your song from 8 bars down to 1/64, with dotted and triplet options. Hz runs freely from 0.01 to 40 Hz. Switching between them keeps the closest available speed.
 
 In Full Band Hz mode, **MIDI retrigger** restarts the curve on each MIDI note-on. This lets a separate MIDI pattern control the rhythm without an audio sidechain. When [Sidechain trigger](#sidechain-trigger) is active, audio hits take priority.
 

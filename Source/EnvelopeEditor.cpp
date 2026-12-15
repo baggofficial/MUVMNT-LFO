@@ -724,10 +724,10 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
         }
     }
 
-    // Bezier handles for every point, After Effects style: thin yellow line to the point, filled yellow dot
+    // Keep the blue tangent controls distinct from the gold kick marker.
     if (bezierMode() && !controlsHidden)
     {
-        const juce::Colour tangent = theme::handle;
+        const juce::Colour tangent = theme::bezierHandle;
         for (int pt = 0; pt < (int) env.points.size(); ++pt)
         {
             const auto origin = toScreen(env.points[(size_t) pt].x, env.points[(size_t) pt].y);
@@ -754,7 +754,7 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
         const auto dot = juce::Rectangle<float>(9.f, 9.f).withCentre(p);
         dropShadow(g, p, 9.f);
         const bool pinned = env.points[(size_t) i].kick;   // pinned to the kick line: a yellow ring, like the line itself
-        g.setColour(i == selected || pinned ? theme::handle : mainColour());
+        g.setColour(i == selected ? theme::bezierHandle : pinned ? theme::handle : mainColour());
         g.fillEllipse(dot);
         if (i != selected) { g.setColour(theme::bg); g.fillEllipse(dot.reduced(pinned ? 2.6f : 2.f)); }
     }
