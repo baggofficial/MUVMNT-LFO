@@ -12,9 +12,9 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 
 ## Download
 
-### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.7-beta/MUVMNT-LFO-v0.1.7-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.7-beta/MUVMNT-LFO-v0.1.7-beta-macos-vst3.zip)
+### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.8-beta/MUVMNT-LFO-v0.1.8-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.8-beta/MUVMNT-LFO-v0.1.8-beta-macos-vst3.zip)
 
-**0.1.7 beta** · [Installation](#install) · [User guide](#using-it) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
+**0.1.8 beta** · [Installation](#install) · [User guide](#using-it) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
 
 ## Features
 
@@ -47,14 +47,14 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 ## Install
 
 **Windows (VST3, 64-bit)**
-1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.7-beta/MUVMNT-LFO-v0.1.7-beta-windows-vst3.zip) and unzip it.
+1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.8-beta/MUVMNT-LFO-v0.1.8-beta-windows-vst3.zip) and unzip it.
 2. Copy the `MUVMNT LFO.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 3. Rescan plugins in your DAW.
 
 **macOS (VST3, macOS 11 or newer, Apple Silicon and Intel)**
 
 The Mac version passes the automated tests, but has only been **tried a bit by hand**: in FL Studio on an Apple Silicon Mac.
-1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.7-beta/MUVMNT-LFO-v0.1.7-beta-macos-vst3.zip) and unzip it.
+1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.8-beta/MUVMNT-LFO-v0.1.8-beta-macos-vst3.zip) and unzip it.
 2. Copy `MUVMNT LFO.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (in Finder: **Go > Go to Folder**).
 3. Apple has not notarised the build, so macOS is likely to block it. If you trust the download, remove the block in Terminal:
    ```bash
@@ -352,7 +352,7 @@ With 32-sample blocks at 48 kHz, Full Band used 0.052% of a core with the editor
 
 Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps to include:
 
-- the version you have, such as `v0.1.7-beta` (the name of the release you downloaded it from)
+- the version you have, such as `v0.1.8-beta` (the name of the release you downloaded it from)
 - your DAW and its version, and Windows or macOS
 - what you did, what you expected and what happened instead
 - a screenshot of the plugin, if it's about what you see
