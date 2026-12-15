@@ -8,13 +8,17 @@
 [![Framework: JUCE 8](https://img.shields.io/badge/framework-JUCE%208-8dc63f)](https://juce.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3da35d)](https://github.com/baggofficial/MUVMNT-LFO/blob/main/LICENSE)
 
-MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shaping on Windows and macOS. Made by [BAGG](#about-bagg).
+MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shaping on Windows and macOS. Draw a curve to duck the bass on every beat, or route in a kick and let each hit start the curve. The default Full Band mode adds no latency. Made by [BAGG](#about-bagg).
 
 ## Download
 
 ### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-macos-vst3.zip)
 
-**0.1.9 beta** · [Installation](#install) · [User guide](#using-it) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
+**0.1.9 beta** · [Installation](#install) · [FL Studio setup](#sidechain-your-kick-fl-studio) · [User guide](#using-it) · [Release notes](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.9-beta) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
+
+![Full Band with a blue point selected on the rising curve over the grey input and pitch-coloured output](docs/images/single-dark.png)
+
+**New in 0.1.9** — Flat knobs and sentence-case labels sit below the graph. Selected points and Bézier handles share the same light blue. The top bar drops the tempo and cycle duration readouts. Audio processing and latency are unchanged from 0.1.8.
 
 ## Features
 
@@ -25,22 +29,30 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 - [**Phase alignment**](#align) — Matches bass timing and polarity to the kick, once or on every hit.
 - [**Spectral duck and Ring mod**](#kick-fx) — Cuts competing frequencies from 30 to 400 Hz or modulates gain with the kick waveform.
 
-![MUVMNT LFO, a free sidechain and LFO volume shaper VST3 plugin: the curve over the incoming audio (grey) and what the plugin lets through (coloured by pitch)](docs/images/single-dark.png)
-
-![Multiband sidechain ducking in MUVMNT LFO: draggable splits and band volumes over a live input / output spectrum](docs/images/multiband-dark.png)
+![Multiband with draggable crossover frequencies and band levels above the selected band's curve](docs/images/multiband-dark.png)
 
 <details>
-<summary><b>More screenshots</b></summary>
+<summary><b>More screenshots · Dynamic EQ, kick overlap, summed output, presets and light mode</b></summary>
 
-![Multiband, Dynamic EQ: one fixed gentle slope, so there are no slope boxes](docs/images/multiband-dyneq-dark.png)
+**Dynamic EQ** uses a fixed gentle slope at each split.
 
-![A kick routed through the sidechain; the stretch where it competes with the bass is hatched](docs/images/kick-overlap-dark.png)
+![Multiband with Dynamic EQ selected and the frequency response shown above the curve](docs/images/multiband-dyneq-dark.png)
 
-![Kick + output: your sidechain kick and the output added together, with a red line where the sum passes full scale](docs/images/kick-output-dark.png)
+**Kick overlap** marks where the kick and bass are both loud.
 
-![The Presets popup in Multiband: all-band presets on the left, shapes for the selected band on the right](docs/images/presets-dark.png)
+![Gold hatching where the sidechain kick overlaps the ducked bass](docs/images/kick-overlap-dark.png)
 
-![Full Band, light theme](docs/images/single-light.png)
+**Kick + output** shows where the two signals together exceed full scale.
+
+![Red marks on peaks where the sum of the kick and output exceeds full scale](docs/images/kick-output-dark.png)
+
+**Multiband presets** let you change all bands at once or just the selected curve.
+
+![Preset menu with all-band presets on the left and individual shapes on the right](docs/images/presets-dark.png)
+
+**Light mode** is available from the half-moon button in the top bar.
+
+![Full Band in the light theme](docs/images/single-light.png)
 
 </details>
 
@@ -67,7 +79,9 @@ Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX a
 
 ## Sidechain your kick (FL Studio)
 
-![Setting up a kick as MUVMNT LFO's sidechain in FL Studio, then playing it: the kick appears in gold on the graph](docs/images/sidechain-setup-fl-studio.webp)
+The walkthrough shows an earlier version of the editor. The routing steps are the same in 0.1.9.
+
+![Routing the kick to MUVMNT LFO in FL Studio and checking for the gold kick waveform during playback](docs/images/sidechain-setup-fl-studio.webp)
 
 1. In the mixer, select your **kick's** track. Then right-click the routing arrow at the bottom of the track you want to duck, such as your bass, and choose **Sidechain to this track**.
 2. Add **MUVMNT LFO** to the bass track.
@@ -80,10 +94,14 @@ By default the sidechain only shows your kick and feeds **Auto Curve**, and the 
 
 ### Sidechain trigger
 
-Off by default. Click **Trigger** (in the bar above the graph) to open its panel:
+Use **Trigger** when the kick falls between beats or skips a beat. Open **Trigger** above the graph and switch on **Sidechain trigger**. Play the quietest kick you want to catch and drag the yellow **Threshold** marker just below its peak.
 
-- **Sidechain trigger** switches it on. Each kick in the sidechain then starts the curve from the beginning, at any tempo and in any rate mode. The curve plays once, then waits at full level for the next kick.
-- **Threshold:** the level a kick has to reach. The bar shows your sidechain's level live (it works with the trigger still off, so you can set the threshold first). Drag the yellow marker just under your kick's peaks. Double-click to reset.
+![Trigger panel with an 8 ms Pre-duck setting and the gold KICK line near the start of the curve](docs/images/trigger-dark.png)
+
+The example uses 8 ms of Pre-duck. Use **Auto pre-duck** to set it for your own kick.
+
+- **Sidechain trigger** is off by default. When enabled, each detected kick starts the curve in any rate mode. The curve plays once and waits for the next kick.
+- **Threshold** sets the level a kick has to reach. The meter works even with Trigger off. Double-click the marker to reset it.
 - **Hold-off:** the shortest time between two kicks (5 to 500 ms). The default 60 ms suits 1/16 rolls at up to about 200 bpm.
 - **Pre-duck** (0 to 30 ms, off by default) delays the sound so the curve can start before the kick. Your DAW receives the delay for compensation. In Linear phase it uses the existing delay.
 - **KICK line** marks the estimated start of the kick. Drag the handle at the top to set Pre-duck or double-click it to reset. Try the **Pre-duck pump** preset, or draw a fall from full volume to silence inside the tinted area. A shorter cycle gives you more room to draw.
@@ -100,9 +118,17 @@ A pinned point follows Pre-duck and the cycle length even with the editor closed
 
 ### Align
 
-If the low end sounds thin when the kick and bass play together, route the kick to the sidechain and open **Align**. **Delay** (0 to 20 ms) holds the sound back against the kick while the curve keeps its own timing, and the **Ø** button under the trims flips its polarity. **Auto align** listens for a second while the kick and the sound play, then sets Delay and the polarity so the low end of the two add up (it compares the kick's tail, below 150 Hz, with the sound, and picks the shortest delay that does nearly as well as the best). It is a one-time measurement, like pressing a button, not a live follower.
+If the low end sounds thin when the kick and bass play together, route the kick to the sidechain and open **Align**. Play a section where the bass overlaps the kick’s tail.
 
-**Adaptive** (a switch in the Align panel, off by default) re-runs the Auto align measurement at every kick, so the alignment follows the bass as it changes note. Adaptive uses the Trigger panel’s **Threshold**, **Hold-off** and **Full band** settings to detect kicks, even when Trigger is off. It always compares the low end of the kick and bass for alignment. To look ahead it runs the audio **200 ms late**, which your DAW is told about, and only while the switch is on (it does nothing in Multiband's Linear phase type, which is late already). At each kick it waits for the 180 ms that follow, finds the delay and polarity that suit that kick and that note, and crossfades them in over 10 ms at the moment the kick comes out. While it has a reading it replaces the Delay setting; the panel shows the latest one (and greys out Delay). **In Sync mode the curve moves with the late audio**, so the kick lands at the start of the cycle as it would with no latency, and because the look-ahead is there anyway the **Pre-duck is free with Adaptive on, trigger or not**: the dashed KICK line and its handle appear (double-click the line to pin a point to it), and the curve runs that much ahead of the kick. It works best on a steady bass that overlaps the kick's tail; a duck that silences the bass hides the change.
+![Align panel with Auto align, a manual delay of 3.40 ms and Adaptive switched off](docs/images/align-dark.png)
+
+- **Auto align** listens for a second, then sets the delay and polarity once. It compares the kick’s tail and the bass below 150 Hz and chooses the shortest delay that performs nearly as well as the best match.
+- **Delay** moves the bass back by 0 to 20 ms while the curve keeps its timing. To flip the input polarity manually, click **Ø** below the gain knobs.
+- **Adaptive** repeats the measurement on each kick as the bass changes notes. The panel shows the latest result and greys out manual Delay while Adaptive controls it.
+
+Adaptive uses the Trigger panel’s **Threshold**, **Hold-off** and **Full band** settings even when Trigger is off. Alignment always compares the low end. It analyses 180 ms after each hit and crossfades to the new settings over 10 ms.
+
+**Adaptive adds 200 ms of latency** and reports it to your DAW. It’s off by default and unavailable in Linear phase. In Sync mode the curve stays aligned with the delayed audio. Pre-duck uses the same look-ahead without adding more latency, even with Trigger off. Double-click the dashed KICK line to pin a point to it.
 
 ### Kick FX
 
@@ -112,13 +138,19 @@ Both effects follow the sidechain kick and add no latency. Use them with a curve
 
 **Ring mod** turns the sound down as the kick waveform gets louder. **Amount** sets the depth. At minimum **Smooth**, the sound comes back between individual swings of the waveform. Turn it up to follow the kick's overall envelope. Lower **Sensitivity** to let more of the sound through during a quiet tail. **Length** limits the effect to a window with the same fade as Spectral duck, or follows the whole kick at the maximum setting.
 
-Open **Kick FX** during playback to see both effects. The blue strip shows the strength of the spectral cut, including the Amount setting. The purple line shows Ring mod's gain on the same scale as the curve.
+Open **Kick FX** during playback to see both effects. The blue strip shows the strength of the spectral cut, including the Amount setting. The purple line shows Ring mod’s gain on the same scale as the curve.
+
+![Kick FX during playback with Spectral duck at 75% and Ring mod at 65%, showing the blue strip and purple gain trace](docs/images/kick-fx-dark.png)
 
 ## Using it
 
 [Sidechain setup](#sidechain-your-kick-fl-studio) · [Auto Curve](#auto-curve) · [Full Band and Multiband](#which-mode-should-i-use) · [Troubleshooting](#troubleshooting)
 
-The bottom of the graph is silence and the top is full volume at 100% Depth. Double-click to add a point, drag to move it and use the handles to shape the rise or fall. **Presets** includes 20 factory shapes and 8 all-band presets. You can save your own and copy curves between instances.
+For a kick on every beat, start in **Full band** with **Rate** set to **1/4**. At **100% Depth**, the bottom of the graph is silence and the top is full volume. Drag a point on the rising part of the curve to the right to bring the bass back later.
+
+Double-click to add a point. Drag the point to move it or use its blue Bézier handles to bend the curve. The selected point fills blue. A gold ring marks a point pinned to the KICK line. Click empty space to hide the controls and click the curve to show them again.
+
+**Presets** includes 20 factory shapes and 8 all-band presets. You can save your own and copy curves between instances.
 
 ### Timing and MIDI
 
@@ -134,7 +166,7 @@ In Full Band Hz mode, **MIDI retrigger** restarts the curve on each MIDI note-on
 | Do this | To get this |
 |---|---|
 | Double-click empty space | Add a point |
-| Drag a point | Move it (the first and last points share one height, so the loop doesn't click) |
+| Drag a point | Move it. The first and last points share the same height |
 | Double-click a point | Delete it (the first and last points stay) |
 | Double-click the first or last point | Toggle easy-ease (flat tangents) |
 | Drag a handle | Bend the curve; the opposite handle follows on smooth points |
@@ -229,7 +261,9 @@ For a single kick it holds the curve down for the first 30 ms, then brings the b
 <summary><b>Waveforms, meters and gain</b></summary>
 
 - **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Scope opacity** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
-- **Sidechain and overlap:** the sidechain is drawn in gold and never changes the sound by itself. Where the kick and the ducked output are both loud (each measured against its own peak), the stretch is **hatched**. In Multiband each band is compared with the matching part of the kick. The outline is the whole kick, as it really is; the kick button in the top bar can draw only the band's part instead (this changes only the outline). The band's part is filtered for the picture with no delay or phase shift, which a live filter cannot do, so it lines up with the real kick, as do the gold hatching and Auto Curve; a sharp hit still spreads a little to both sides of itself or hide it, and hiding it also hides the gold hatching. The outline fades out where the kick is silent.
+- **Sidechain and overlap** — The gold outline shows the kick. Gold hatching marks where the kick and ducked output are both loud relative to their own peaks. Hiding the kick also hides the gold hatching. These display controls leave the audio unchanged.
+- **Multiband kick view** — The kick button cycles between the whole kick, the selected band and a hidden outline. The hatching always compares matching bands. The filtered picture stays aligned with the kick, though a sharp hit can spread slightly on either side.
+
 - **Red hatching (cancelling):** off until you switch on the phase warning button. It marks where adding the kick to the output makes the sum at least 2 dB weaker than the louder of the two alone, so polarity, timing and phase count. Red replaces gold. In Multiband it compares the whole output with the whole kick, so it can come from a band other than the one shown.
 - **Kick + output:** the **+** button shows the output and the sidechain added together, as mono, as they reach the plugin (in Multiband, the whole output and the whole kick). Red lines above and below the graph mark where the sum goes past full scale. That doesn't necessarily mean your final mix clips.
 - **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
@@ -346,6 +380,8 @@ With 32-sample blocks at 48 kHz, Full Band used 0.052% of a core with the editor
 | Auto Curve says it can't make a curve | The message says why. See **When it refuses** under Auto Curve in [Using it](#using-it) |
 | The graph doesn't move | It only records while the window is open, and it holds the last picture when your DAW is stopped |
 | The sound clicks | Ease the steep part of the curve or add some Smooth |
+| [A click slips through when FL Studio loops to bar 1](https://github.com/baggofficial/MUVMNT-LFO/issues/6) | If the first hit should be silent, bring the curve down to 0% just before the end and hold it there through the loop point |
+| [Reset curve is hard to read after switching themes](https://github.com/baggofficial/MUVMNT-LFO/issues/5) | If two plugin windows were open, close and reopen the affected window to refresh its colours |
 | The peaks got higher in Multiband | Normal with Crossover, see [the trade-offs](#which-mode-should-i-use). Lower OUT or use the Clipper |
 
 ## Report a bug or suggest something
