@@ -407,6 +407,15 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 
 Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [triggering the curve from ghost notes](https://github.com/baggofficial/MUVMNT-LFO/issues/1) (audio triggering is built in), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
 
+## Engineering and design decisions
+
+The [curve model](Source/Envelope.h), [crossovers](Source/Crossover.h) and [kick detector](Source/TriggerDetector.h) are independent of the plugin framework, so each can be tested in isolation.
+
+- **Real-time performance.** The processor preallocates audio buffers and turns edited curves into lookup tables. If the editor is still updating a table, the audio thread keeps using the previous one and tries again on the next block.
+- **Signal integrity.** Parameter smoothing reduces clicks when a setting changes. The smoother lands exactly on its target so that rounding errors don’t leave the gain just below 100%. Null tests check that Full Band passes the input through bit for bit at unity gain with other processing off.
+- **Latency by choice.** Full Band adds no latency by default. Pre-duck, Adaptive and Linear phase report their latency to the DAW. When Adaptive is active, Pre-duck uses the same look-ahead, so enabling both adds no extra delay.
+- **Reproducible testing.** A [test host](tests/fake_host.h) simulates DAW playback. The [audio tests](tests/audio_test.cpp) run the processor with synthetic signals, MIDI events and parameter changes across different buffer sizes. They also check for memory allocations on the audio thread and verify that older project states load correctly.
+
 ## For developers
 
 <details>
