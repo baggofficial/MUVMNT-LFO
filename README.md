@@ -409,12 +409,28 @@ Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issu
 
 ## Engineering and design decisions
 
-The [curve model](Source/Envelope.h), [crossovers](Source/Crossover.h) and [kick detector](Source/TriggerDetector.h) are independent of the plugin framework, so each can be tested in isolation.
+Full Band adds no latency by default. Pre-duck, Adaptive and Linear phase report their latency to the DAW. When Adaptive is active, Pre-duck reuses its look-ahead, so enabling both adds no extra delay.
 
-- **Real-time performance.** The processor preallocates audio buffers and turns edited curves into lookup tables. If the editor is still updating a table, the audio thread keeps using the previous one and tries again on the next block.
-- **Signal integrity.** Parameter smoothing reduces clicks when a setting changes. The smoother lands exactly on its target so that rounding errors don’t leave the gain just below 100%. Null tests check that Full Band passes the input through bit for bit at unity gain with other processing off.
-- **Latency by choice.** Full Band adds no latency by default. Pre-duck, Adaptive and Linear phase report their latency to the DAW. When Adaptive is active, Pre-duck uses the same look-ahead, so enabling both adds no extra delay.
-- **Reproducible testing.** A [test host](tests/fake_host.h) simulates DAW playback. The [audio tests](tests/audio_test.cpp) run the processor with synthetic signals, MIDI events and parameter changes across different buffer sizes. They also check for memory allocations on the audio thread and verify that older project states load correctly.
+| Design principle | How it works in MUVMNT LFO |
+|---|---|
+| Separation of concerns | The [curve editor](Source/EnvelopeEditor.cpp) handles drawing and mouse input. The [processor](Source/PluginProcessor.cpp) keeps the curve running even when the editor is closed. |
+| Framework independence | The [curve model](Source/Envelope.h), [crossover filters](Source/Crossover.h) and [kick detector](Source/TriggerDetector.h) can run independently of the plugin framework. |
+| Real-time programming | The processor preallocates audio buffers. If the editor is updating a curve, the audio thread uses the previous version and tries again on the next block without waiting. |
+| Data-oriented design | The editor works with Bézier points and handles. For playback, the processor converts the curve into a lookup table with 2,048 intervals and interpolates between entries. |
+| Defensive programming | The processor removes NaN and infinite values before they reach the audio filters and [validates saved data](Source/SavedText.h) before parsing it. |
+| Backward compatibility | Parameter IDs stay stable when controls change names. Older projects get default values for settings added in later versions. |
+
+### How we test those decisions
+
+| Method | Example |
+|---|---|
+| Unit testing | [Curve tests](tests/envelope_test.cpp) and [crossover tests](tests/crossover_test.cpp) check the maths without loading a DAW. |
+| Integration testing | A [test host](tests/fake_host.h) simulates DAW playback while the [audio tests](tests/audio_test.cpp) feed the processor synthetic audio, MIDI and automation. |
+| Regression testing | A test compares MIDI retriggering with 64, 512 and 4,096 samples per block. It catches a bug where only the first note in each block restarted the LFO. |
+| Null testing | After smoothing settles, Full Band at unity gain must match the input bit for bit with other processing off. This catches even tiny rounding errors that leave gain just below 100%. |
+| Fuzz testing | Tests randomise parameters on every block across different sample rates and buffer sizes. |
+| Stress and concurrency testing | [LfoMonkey](tests/monkey.cpp) edits curves, resizes windows and reloads projects at random while audio runs on a separate thread. |
+| Memory allocation testing | The test suite counts C++ heap allocations on the audio thread during playback, including bypass transitions and sidechain processing. |
 
 ## For developers
 
