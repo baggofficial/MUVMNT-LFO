@@ -3349,6 +3349,134 @@ static void testRingLength()
     check(gain(gentle, 0.15, 0.25) > gain(whole, 0.15, 0.25) + 0.2, "lower Sensitivity: the tail takes much less", fmt("gain %.2f against %.2f", gain(gentle, 0.15, 0.25), gain(whole, 0.15, 0.25)));
 }
 
+// ---------------------------------------------------------------------------------------------
+// 23. Measurements, the way an audio engineer would test a plugin: level in against level out, distortion, aliasing, latency
+// ---------------------------------------------------------------------------------------------
+static void testMeasurements()
+{
+    section("23. Measurements: level in vs out, distortion (THD+N), aliasing, reported latency");
+    constexpr double sr = 48000.0;
+    constexpr size_t N = 32768;                       // analysed stretch; test tones sit exactly on FFT bins, so nothing leaks
+    constexpr double pi = juce::MathConstants<double>::pi;
+    struct Setup { const char* name; bool mb; float engine; };
+    const Setup setups[] = { { "single band", false, 0.f }, { "Multiband crossover", true, 0.f }, { "Multiband Dynamic EQ", true, 1.f }, { "Multiband Linear phase", true, 2.f } };
+    auto make = [&](const Setup& s) {
+        auto r = std::make_unique<Rig>(sr, 512);
+        r->param("mb", s.mb ? 1.f : 0.f); r->param("mbEngine", s.engine);
+        r->param("depth", 0.f); r->param("depthL", 0.f); r->param("depthM", 0.f); r->param("depthH", 0.f);
+        r->p.updateLatency();
+        return r;
+    };
+    // plays a sine of `bin` (on the analysis grid) at `amp`; returns the last N samples of the left channel
+    auto play = [&](Rig& r, int bin, double amp, float depth = 0.f) {
+        r.param("depth", depth); r.param("depthL", depth); r.param("depthM", depth); r.param("depthH", depth);
+        const size_t total = N + 16384;
+        Stereo in { Sig(total), Sig(total) };
+        for (size_t i = 0; i < total; ++i) in[0][i] = in[1][i] = (float) (amp * std::sin(2.0 * pi * (double) bin * (double) i / (double) N));
+        const auto out = r.render(in, 512);
+        return Sig(out[0].begin() + 16384, out[0].end());
+    };
+    auto spectrum = [&](const Sig& x) {
+        std::vector<std::complex<double>> a(x.size());
+        for (size_t i = 0; i < x.size(); ++i) a[i] = (double) x[i];
+        zerophase::fft(a, false);
+        std::vector<double> mag(x.size() / 2 + 1);
+        for (size_t k = 0; k < mag.size(); ++k) mag[k] = std::abs(a[k]) * 2.0 / (double) x.size();   // amplitude of a sine in that bin
+        return mag;
+    };
+    // everything that is not the test tone, against the tone, in dB; harmonics counted apart from noise
+    auto thdn = [&](const Sig& x, int bin) {
+        const auto m = spectrum(x);
+        double rest = 0.0;
+        for (size_t k = 1; k < m.size(); ++k) if ((int) k != bin) rest += m[k] * m[k];
+        return 10.0 * std::log10(std::max(1e-30, rest)) - 20.0 * std::log10(std::max(1e-30, m[(size_t) bin]));
+    };
+    auto rmsDb = [&](const Sig& x) { double e = 0.0; for (float v : x) e += (double) v * v; return 10.0 * std::log10(std::max(1e-30, e / (double) x.size())); };
+
+    // a) level in against level out: a straight line of slope 1 from -100 dBFS up (what the "dynamics" graph shows for a compressor)
+    std::printf("    level out against level in (1 kHz, gain 0 dB / flat curve at 50%%):\n");
+    for (const auto& setup : setups)
+    {
+        auto r = make(setup);
+        const int bin = 683;   // about 1 kHz
+        double worstUnity = 0.0, worstHalf = 0.0;
+        std::string line;
+        for (int level = -100; level <= 0; level += 20)
+        {
+            const double amp = std::pow(10.0, level / 20.0);
+            const double inDb = 20.0 * std::log10(amp) - 3.0103;   // RMS of a sine
+            const double unity = rmsDb(play(*r, bin, amp)) - inDb;
+            worstUnity = std::max(worstUnity, std::fabs(unity));
+        }
+        r->allCurves(flatCurve(0.5f));
+        for (int level = -100; level <= 0; level += 20)
+        {
+            const double amp = std::pow(10.0, level / 20.0);
+            const double inDb = 20.0 * std::log10(amp) - 3.0103;
+            worstHalf = std::max(worstHalf, std::fabs(rmsDb(play(*r, bin, amp, 1.f)) - inDb + 6.0206));   // a curve at 50% at full depth is -6.02 dB
+        }
+        std::printf("      %-24s worst error: neutral %.4f dB, curve at 50%% %.4f dB (-100 to 0 dBFS)\n", setup.name, worstUnity, worstHalf);
+        check(worstUnity < 0.05 && worstHalf < 0.05, fmt("%s: output level follows input level over 100 dB with a slope of exactly 1", setup.name),
+              fmt("neutral %.4f dB, 50%% %.4f dB", worstUnity, worstHalf));
+    }
+
+    // b) distortion plus noise of the neutral plugin, at three frequencies and two levels
+    std::printf("    distortion + noise, neutral (dB below the tone):\n");
+    for (const auto& setup : setups)
+    {
+        auto r = make(setup);
+        double worst = -400.0;
+        for (const int bin : { 69, 683, 6827 })              // about 100 Hz, 1 kHz, 10 kHz
+            for (const double amp : { 0.891, 0.1 })           // -1 dBFS, -20 dBFS
+                worst = std::max(worst, thdn(play(*r, bin, amp), bin));
+        std::printf("      %-24s THD+N worst %7.1f dB\n", setup.name, worst);
+        check(worst < -100.0, fmt("%s: neutral THD+N is below -100 dB", setup.name), fmt("%.1f dB", worst));
+    }
+
+    // c) the output clipper (the one part that distorts on purpose): what it adds, and how much of that is aliasing
+    std::printf("    output clipper, harmonics and what folds back (aliasing), dB below the tone:\n");
+    for (const double amp : { 0.95, 1.12, 2.0 })              // -0.4 dBFS (the soft clipper's shoulder), +1 dB and +6 dB over the ceiling
+        for (const int mode : { 1, 2 })
+        for (const int bin : { 2731, 6827, 10923 })           // about 4, 10 and 16 kHz
+        {
+            if (mode == 2 && amp < 1.0) continue;             // the hard clipper does nothing below the ceiling
+            auto r = make(setups[1]);
+            r->param("clip", (float) mode);
+            const auto m = spectrum(play(*r, bin, amp));
+            double harmonics = 0.0, alias = 0.0, aliasWorst = 0.0;
+            for (int k = 2; k <= 60; ++k)
+            {
+                long folded = (long) k * bin % (long) N;
+                if (folded > (long) N / 2) folded = (long) N - folded;
+                const double e = m[(size_t) folded] * m[(size_t) folded];
+                if ((double) k * bin < (double) N / 2.0) harmonics += e;
+                else { alias += e; aliasWorst = std::max(aliasWorst, e); }
+            }
+            const double tone = m[(size_t) bin] * m[(size_t) bin];
+            std::printf("      %+5.1f dBFS %-5s %5.1f kHz  harmonics %6.1f dB   aliases %6.1f dB (worst one %6.1f dB)\n", 20.0 * std::log10(amp), mode == 1 ? "soft" : "hard", (double) bin * sr / (double) N / 1000.0,
+                        10.0 * std::log10(std::max(1e-30, harmonics / tone)), 10.0 * std::log10(std::max(1e-30, alias / tone)), 10.0 * std::log10(std::max(1e-30, aliasWorst / tone)));
+        }
+
+    // d) latency: what the plugin tells the DAW against where an impulse really comes out
+    std::printf("    latency, reported against measured (an impulse in, samples until it comes out):\n");
+    for (const auto& setup : setups)
+        for (const bool adaptive : { false, true })
+        {
+            if (adaptive && ! (setup.engine < 1.5f)) continue;   // Adaptive does nothing in Linear phase
+            auto r = make(setup);
+            if (adaptive) r->param("adaptive", 1.f);
+            r->p.updateLatency();
+            Stereo in { Sig(30000), Sig(30000) };
+            in[0][1000] = in[1][1000] = 1.f;
+            const auto out = r->render(in, 512);
+            size_t at = 0; for (size_t i = 0; i < out[0].size(); ++i) if (std::fabs(out[0][i]) > std::fabs(out[0][at])) at = i;
+            const long measured = (long) at - 1000, reported = r->p.getLatencySamples();
+            std::printf("      %-24s%s reported %5ld, measured %5ld\n", setup.name, adaptive ? " + Adaptive" : "           ", reported, measured);
+            check(std::labs(measured - reported) <= 1, fmt("%s%s: the latency told to the DAW is where the sound really comes out", setup.name, adaptive ? " + Adaptive" : ""),
+                  fmt("reported %ld, measured %ld", reported, measured));
+        }
+}
+
 static void testZeroPhase()
 {
     section("19. Band pictures of the kick: filtered with no delay");
@@ -3448,6 +3576,7 @@ int main()
     testPlaybackRegressions();
     testEffectPictures();
     testRingLength();
+    testMeasurements();
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

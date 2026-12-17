@@ -272,7 +272,7 @@ For a single kick it holds the curve down for the first 30 ms, then brings the b
 - **IN / OUT meters:** peak meters up to 0 dB in Full Band and +6 dB in Multiband, where adding bands and boosting them can go over. The red lamp lights for two seconds on any peak above 0 dBFS.
 - **Gain knobs:** -24 to +24 dB. Input gain comes before everything else; output gain comes before the clipper.
 - **Ø IN:** flips the input's polarity, not the sidechain's. You'll only hear it where the sound plays with another one, such as a bass under a kick. It adds no delay and switches without clicks.
-- **Clipper:** Soft (linear up to -2 dB, then a smooth shoulder) or Hard (flat at 0 dB). It's off by default.
+- **Clipper:** Soft (linear up to -2 dB, then a smooth shoulder) or Hard (flat at 0 dB). It's off by default. It doesn't oversample, so loud high frequencies clipped hard can fold back as aliasing (a 10 kHz tone 1 dB over the ceiling gives about -26 dB of it); bass and kicks barely do.
 
 </details>
 
@@ -470,7 +470,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **606 audio checks** covering null and silence, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **621 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
