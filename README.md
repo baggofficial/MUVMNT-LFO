@@ -370,6 +370,50 @@ With 32-sample blocks at 48 kHz, Full Band used 0.052% of a core with the editor
 
 </details>
 
+<details>
+<summary><b>Test measurements in pictures · level, distortion, kick start, crossover, Spectral duck</b></summary>
+
+The audio tests also measure the plugin the way an audio engineer would: level in against level out, distortion, aliasing, latency, and how a kick is handled. Set `LFO_PLOTS_DIR` and the test program writes the data; [make_report.py](tests/make_report.py) turns it into one HTML page (standard Python only), and can write the charts below as SVG files.
+
+```bash
+LFO_PLOTS_DIR=out ./build/LfoAudioTest_artefacts/Release/LfoAudioTest
+python3 tests/make_report.py out docs/images/measurements
+```
+
+**Level and distortion.** With flat curves, output level follows input level in a straight line from -100 to 0 dBFS in every mode (error 0.0000 dB), and the neutral distortion plus noise is -149 to -152 dB, the limit of 32-bit audio. A sweep through the plugin is one clean diagonal line:
+
+![Spectrogram of a sweep through the plugin with the clipper off: one clean diagonal line](docs/images/measurements/sweep_neutral.png)
+
+**The output clipper does not oversample.** A 1 dB overdriven sweep shows harmonics and, where they pass the top of the spectrum, aliasing that folds back down. Bass and kicks barely alias; loud high frequencies do.
+
+![Spectrogram of a sweep through the soft clipper, 1 dB over the ceiling, with harmonics and aliasing](docs/images/measurements/sweep_soft.png)
+
+![Spectrum of a 10 kHz tone through the soft and hard clipper, with aliasing peaks](docs/images/measurements/m-tone-clipper.svg)
+
+**Kick start.** The sound's level in the first milliseconds of a kick. Without Pre-duck the detector needs a moment (0.33 ms here) to find the kick; with the default 3 ms Pre-duck the sound is already at zero when the kick's first sample arrives. A kick whose body comes late is found later and needs more:
+
+![Sound level around a click + body kick, with and without Pre-duck](docs/images/measurements/m-kickstart-0.svg)
+
+![Sound level around a kick whose body comes 4 ms after the click, with and without Pre-duck](docs/images/measurements/m-kickstart-4.svg)
+
+**Trigger detection.** What the detector hears and where it fires, for a slow-attack kick:
+
+![A slow-attack kick, what the trigger detector hears, and where it fires](docs/images/measurements/m-trigger-2.svg)
+
+**Crossover and Linear phase.** The bands for every slope, and a click through Crossover (same timing, smeared phase) against Linear phase (one clean, delayed spike):
+
+![Low and high band at every crossover slope](docs/images/measurements/m-crossover-bands.svg)
+
+![A click through Crossover and Linear phase](docs/images/measurements/m-impulse.svg)
+
+**Spectral duck.** It cuts the kick's frequencies in a saw wave and leaves the rest, and the Length sets how long the cut lasts:
+
+![Spectrum of a saw under a kick with Spectral duck off and on](docs/images/measurements/m-spectral-duck-spectrum.svg)
+
+![How quickly the sound returns after the kick for three Length settings](docs/images/measurements/m-spectral-duck-length.svg)
+
+</details>
+
 ## Troubleshooting
 
 | Problem | Try |
@@ -431,49 +475,6 @@ Full Band adds no latency by default. Turning on the Trigger adds its Pre-duck (
 | Fuzz testing | Tests randomise parameters on every block across different sample rates and buffer sizes. |
 | Stress and concurrency testing | [LfoMonkey](tests/monkey.cpp) edits curves, resizes windows and reloads projects at random while audio runs on a separate thread. |
 | Memory allocation testing | The test suite counts C++ heap allocations on the audio thread during playback, including bypass transitions and sidechain processing. |
-
-### Measurements, in pictures
-
-The audio tests also measure the plugin the way an audio engineer would: level in against level out, distortion, aliasing, latency, and how a kick is handled. Set `LFO_PLOTS_DIR` and the test program writes the data; [make_report.py](tests/make_report.py) turns it into one HTML page (standard Python only), and can write the charts below as SVG files.
-
-```bash
-LFO_PLOTS_DIR=out ./build/LfoAudioTest_artefacts/Release/LfoAudioTest
-python3 tests/make_report.py out docs/images/measurements
-```
-
-**Level and distortion.** With flat curves, output level follows input level in a straight line from -100 to 0 dBFS in every mode (error 0.0000 dB), and the neutral distortion plus noise is -149 to -152 dB, the limit of 32-bit audio. A sweep through the plugin is one clean diagonal line:
-
-![Spectrogram of a sweep through the plugin with the clipper off: one clean diagonal line](docs/images/measurements/sweep_neutral.png)
-
-**The output clipper does not oversample.** A 1 dB overdriven sweep shows harmonics and, where they pass the top of the spectrum, aliasing that folds back down. Bass and kicks barely alias; loud high frequencies do.
-
-![Spectrogram of a sweep through the soft clipper, 1 dB over the ceiling, with harmonics and aliasing](docs/images/measurements/sweep_soft.png)
-
-![Spectrum of a 10 kHz tone through the soft and hard clipper, with aliasing peaks](docs/images/measurements/m-tone-clipper.svg)
-
-**Kick start.** The sound's level in the first milliseconds of a kick. Without Pre-duck the detector needs a moment (0.33 ms here) to find the kick; with the default 3 ms Pre-duck the sound is already at zero when the kick's first sample arrives. A kick whose body comes late is found later and needs more:
-
-![Sound level around a click + body kick, with and without Pre-duck](docs/images/measurements/m-kickstart-0.svg)
-
-![Sound level around a kick whose body comes 4 ms after the click, with and without Pre-duck](docs/images/measurements/m-kickstart-4.svg)
-
-**Trigger detection.** What the detector hears and where it fires, for a slow-attack kick:
-
-![A slow-attack kick, what the trigger detector hears, and where it fires](docs/images/measurements/m-trigger-2.svg)
-
-**Crossover and Linear phase.** The bands for every slope, and a click through Crossover (same timing, smeared phase) against Linear phase (one clean, delayed spike):
-
-![Low and high band at every crossover slope](docs/images/measurements/m-crossover-bands.svg)
-
-![A click through Crossover and Linear phase](docs/images/measurements/m-impulse.svg)
-
-**Spectral duck.** It cuts the kick's frequencies in a saw wave and leaves the rest, and the Length sets how long the cut lasts:
-
-![Spectrum of a saw under a kick with Spectral duck off and on](docs/images/measurements/m-spectral-duck-spectrum.svg)
-
-![How quickly the sound returns after the kick for three Length settings](docs/images/measurements/m-spectral-duck-length.svg)
-
-These are synthetic signals at 48 kHz, not your own samples.
 
 ## For developers
 
