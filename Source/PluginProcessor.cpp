@@ -83,7 +83,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
                                                 AudioParameterFloatAttributes().withLabel("dB")));
     l.add(std::make_unique<AudioParameterBool>(ParameterID { "trigFull", 1 }, "Trigger Full Band", false));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID { "trigPre", 1 }, "Trigger Pre-duck",
-                                                NormalisableRange<float>(0.f, 30.f, 0.1f), 0.f,
+                                                NormalisableRange<float>(0.f, 30.f, 0.1f), 3.f,
                                                 AudioParameterFloatAttributes().withLabel("ms")));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID { "trigHold", 1 }, "Trigger Hold-off",
                                                 NormalisableRange<float>(5.f, 500.f, 1.f, 0.5f), 60.f,

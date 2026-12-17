@@ -847,6 +847,7 @@ static bool triggerMarkerRegression(const juce::File& dir)
     auto pre = [&] { return p.apvts.getRawParameterValue("trigPre")->load(); };
     auto tabAt = [&](float x) { return juce::Point<float>(plot.getX() + x * plot.getWidth(), 3.f); };
 
+    setParam(p, "trigPre", 0.f);   // the default is 3 ms; these drags start from none
     setParam(p, "trigger", 0.f);
     m.down(tabAt(0.f)); m.drag(tabAt(0.1f)); m.up(tabAt(0.1f));
     check(pre() == 0.f, "trigger off: no handle (a drag along the top does nothing)");
@@ -865,7 +866,7 @@ static bool triggerMarkerRegression(const juce::File& dir)
     m.down({ plot.getX() + plot.getWidth() * 0.5f, plot.getCentreY() }); m.up({ plot.getX() + plot.getWidth() * 0.5f, plot.getCentreY() });
     check(pre() == 12.f, "a click on the graph itself leaves Pre-duck alone");
     ed.mouseDoubleClick(m.make(tabAt(12.f / 125.f), false, juce::ModifierKeys::leftButtonModifier));
-    check(pre() == 0.f, "double-clicking the handle resets Pre-duck");
+    check(pre() == 3.f, "double-clicking the handle resets Pre-duck to its default (3 ms)");
 
     // it follows the cycle: at 1/4 note (461 ms at 130 bpm) 10 ms is a thin sliver, at 4 Hz it is 4% of the cycle
     setParam(p, "trigPre", 10.f); setParam(p, "hz", 4.f);

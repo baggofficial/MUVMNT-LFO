@@ -1329,6 +1329,19 @@ static Stereo kicks(size_t n, const std::vector<size_t>& at, double sr, float am
     return s;
 }
 
+static void testPreDuckDefault()
+{
+    section("10c. Pre-duck is on by default (3 ms) while the trigger is on, and costs nothing while it is off");
+    Rig r;
+    check(r.p.apvts.getRawParameterValue("trigPre")->load() == 3.f, "the Pre-duck default is 3 ms");
+    r.p.updateLatency();
+    check(r.p.getLatencySamples() == 0, "trigger off: no latency");
+    r.param("trigger", 1.f); r.p.updateLatency();
+    check(r.p.getLatencySamples() == juce::roundToInt(0.003 * r.sr), "trigger on: 3 ms of latency, told to the DAW", fmt("%d samples", r.p.getLatencySamples()));
+    r.param("trigPre", 0.f); r.p.updateLatency();
+    check(r.p.getLatencySamples() == 0, "Pre-duck 0: no latency");
+}
+
 static void testSidechainTrigger()
 {
     section("10b. Sidechain trigger: the kick starts the curve, with no delay of its own");
@@ -1342,7 +1355,7 @@ static void testSidechainTrigger()
     auto setup = [&](ScRig& t, bool multiband, int engine = 0) {
         t.r.allCurves(ramp);
         t.r.param("mode", 1.f); t.r.param("hz", 2.f);   // one cycle takes 0.5 s
-        t.r.param("trigger", 1.f); t.r.param("trigThresh", -24.f); t.r.param("trigHold", 50.f);
+        t.r.param("trigger", 1.f); t.r.param("trigThresh", -24.f); t.r.param("trigHold", 50.f); t.r.param("trigPre", 0.f);   // Pre-duck 0: no delay, so the timing checks below see the kick as it is
         t.r.param("mb", multiband ? 1.f : 0.f); t.r.param("mbEngine", (float) engine);
         t.r.param("mbLink", 1.f);
         t.r.p.updateLatency();   // the host asks for the latency again after a change (the plugin's timer does this)
@@ -1354,7 +1367,7 @@ static void testSidechainTrigger()
         const auto out = t.render(in, sc, { 512 });
         const unsigned hits = t.r.p.trigHits.load();
         check(t.ok && hits == 5, "five kicks give five hits", fmt("%u hits", hits));
-        check(t.r.p.getLatencySamples() == 0, "the trigger adds no latency");
+        check(t.r.p.getLatencySamples() == 0, "with Pre-duck at 0 the trigger adds no latency");
         bool rests = true, ducks = true, mid = true, back = true;
         for (size_t s0 : at)
         {
@@ -1404,7 +1417,7 @@ static void testSidechainTrigger()
         ScRig on; setup(on, false);
         Rig plain; plain.allCurves(ramp); plain.param("mode", 1.f); plain.param("hz", 2.f);
         const auto expect = plain.render(in);
-        Rig lonely; lonely.allCurves(ramp); lonely.param("mode", 1.f); lonely.param("hz", 2.f); lonely.param("trigger", 1.f);
+        Rig lonely; lonely.allCurves(ramp); lonely.param("mode", 1.f); lonely.param("hz", 2.f); lonely.param("trigger", 1.f); lonely.param("trigPre", 0.f);
         const auto got = lonely.render(in);
         check(maxDiff(got[0], expect[0]) == 0.f, "trigger on without a sidechain connected: unchanged");
         ScRig off; setup(off, false); off.r.param("trigger", 0.f);
@@ -1427,7 +1440,7 @@ static void testSidechainTrigger()
               type ? "Linear phase: the duck lands on the delayed kick, not before it" : "Multiband: the duck follows the kick",
               fmt("before %.3f, during %.3f, after %.3f", before, during, after));
         if (type == 2) check(t.r.p.getLatencySamples() > 0, "Linear phase keeps reporting its own latency with the trigger on");
-        else check(t.r.p.getLatencySamples() == 0, "Multiband: the trigger adds no latency");
+        else check(t.r.p.getLatencySamples() == 0, "Multiband, Pre-duck 0: the trigger adds no latency");
     }
     {   // no memory is allocated on the audio thread with the trigger working (or only watching, with its panel open)
         for (int type : { 0, 1, 2 })
@@ -3352,6 +3365,256 @@ static void testRingLength()
 // ---------------------------------------------------------------------------------------------
 // 23. Measurements, the way an audio engineer would test a plugin: level in against level out, distortion, aliasing, latency
 // ---------------------------------------------------------------------------------------------
+// Pictures of the same measurements, only when LFO_PLOTS_DIR is set: spectrograms of a sweep (a clean plugin is one diagonal line; aliasing
+// shows as extra lines folding back) and spectra of a 10 kHz tone, as CSV for a plotting script.
+static void writeMeasurementPlots(const juce::File& dir)
+{
+    constexpr double sr = 48000.0, pi = juce::MathConstants<double>::pi;
+    dir.createDirectory();
+    struct Case { const char* file; const char* label; float clip; double amp; };
+    const Case cases[] = { { "sweep_neutral", "Neutral (clipper off)", 0.f, 0.5 }, { "sweep_soft", "Soft clipper, 1 dB over the ceiling", 1.f, 1.12 },
+                           { "sweep_hard", "Hard clipper, 1 dB over the ceiling", 2.f, 1.12 } };
+    for (const auto& c : cases)
+    {
+        Rig r(sr, 512);
+        r.param("mb", 1.f); r.param("clip", c.clip);
+        r.param("depth", 0.f); r.param("depthL", 0.f); r.param("depthM", 0.f); r.param("depthH", 0.f);
+        const size_t n = (size_t) (4.0 * sr);
+        Stereo in { Sig(n), Sig(n) };
+        double phase = 0.0;
+        for (size_t i = 0; i < n; ++i)      // a linear sweep, 20 Hz to 22 kHz: a straight diagonal when the plugin is clean
+        {
+            const double f = 20.0 + 22000.0 * (double) i / (double) n;
+            phase += 2.0 * pi * f / sr;
+            in[0][i] = in[1][i] = (float) (c.amp * std::sin(phase));
+        }
+        const auto out = r.render(in, 512)[0];
+        const int frame = 4096, hop = 512, frames = (int) ((n - frame) / hop), wide = 3;
+        juce::Image img(juce::Image::RGB, frames * wide, 420, true);
+        std::vector<std::complex<double>> a((size_t) frame);
+        for (int f = 0; f < frames; ++f)
+        {
+            for (int i = 0; i < frame; ++i)
+                a[(size_t) i] = (double) out[(size_t) (f * hop + i)] * (0.5 - 0.5 * std::cos(2.0 * pi * i / frame));
+            zerophase::fft(a, false);
+            for (int y = 0; y < 420; ++y)
+            {
+                const size_t k = (size_t) ((double) (419 - y) / 419.0 * (frame / 2 - 1));
+                const double d = 20.0 * std::log10(std::max(1e-12, std::abs(a[k]) * 4.0 / frame));
+                const float t = (float) juce::jlimit(0.0, 1.0, (d + 140.0) / 140.0);
+                const auto colour = juce::Colour::fromHSV(0.66f - 0.66f * t, 0.9f, t < 0.05f ? 0.15f + t * 8.f : 1.f, 1.f);
+                for (int x = 0; x < wide; ++x) img.setPixelAt(f * wide + x, y, colour);
+            }
+        }
+        juce::FileOutputStream stream(dir.getChildFile(juce::String(c.file) + ".png"));
+        stream.setPosition(0); stream.truncate();
+        juce::PNGImageFormat().writeImageToStream(img, stream);
+    }
+    // spectra of a 10 kHz tone: neutral, soft and hard clipper 1 dB over the ceiling
+    constexpr size_t N = 32768;
+    juce::FileOutputStream csv(dir.getChildFile("tone_spectra.csv"));
+    csv.setPosition(0); csv.truncate();
+    csv.writeText("hz,neutral_db,soft_db,hard_db\n", false, false, nullptr);
+    std::vector<std::vector<double>> cols;
+    for (const auto& c : cases)
+    {
+        Rig r(sr, 512);
+        r.param("mb", 1.f); r.param("clip", c.clip);
+        r.param("depth", 0.f); r.param("depthL", 0.f); r.param("depthM", 0.f); r.param("depthH", 0.f);
+        const size_t total = N + 16384;
+        Stereo in { Sig(total), Sig(total) };
+        for (size_t i = 0; i < total; ++i) in[0][i] = in[1][i] = (float) ((c.clip > 0.f ? 1.12 : 0.89) * std::sin(2.0 * pi * 6827.0 * (double) i / (double) N));
+        const auto out = r.render(in, 512)[0];
+        std::vector<std::complex<double>> a(N);
+        for (size_t i = 0; i < N; ++i) a[i] = (double) out[16384 + i];
+        zerophase::fft(a, false);
+        std::vector<double> col(N / 2);
+        for (size_t k = 0; k < N / 2; ++k) col[k] = 20.0 * std::log10(std::max(1e-9, std::abs(a[k]) * 2.0 / (double) N));
+        cols.push_back(col);
+    }
+    for (size_t k = 0; k < N / 2; k += 8)   // the loudest bin of every group of eight
+    {
+        double m[3] = { -300, -300, -300 };
+        for (size_t j = k; j < k + 8; ++j) for (int c = 0; c < 3; ++c) m[c] = std::max(m[c], cols[(size_t) c][j]);
+        csv.writeText(juce::String((double) k * sr / (double) N, 1) + "," + juce::String(m[0], 2) + "," + juce::String(m[1], 2) + "," + juce::String(m[2], 2) + "\n", false, false, nullptr);
+    }
+}
+
+// More pictures, same switch (LFO_PLOTS_DIR): kick start, crossover and Linear phase, Spectral duck, trigger detection and CPU, as CSV files
+static void writeMoreMeasurementPlots(const juce::File& dir)
+{
+    constexpr double sr = 48000.0, pi = juce::MathConstants<double>::pi;
+    dir.createDirectory();
+    auto open = [&](const char* name, const char* header) {
+        auto f = std::make_unique<juce::FileOutputStream>(dir.getChildFile(name));
+        f->setPosition(0); f->truncate();
+        f->writeText(juce::String(header) + "\n", false, false, nullptr);
+        return f;
+    };
+    auto row = [](juce::FileOutputStream& f, std::initializer_list<double> v) {
+        juce::String line; bool first = true;
+        for (double x : v) { line << (first ? "" : ",") << juce::String(x, 5); first = false; }
+        f.writeText(line + "\n", false, false, nullptr);
+    };
+
+    // 1. Kick start: the kick and the gain the sound gets (DC in, so the output is the gain), with and without Pre-duck
+    for (const auto& kind : { KickKind { "click + body", 0, 0.9f }, KickKind { "click, body 4 ms later", 4, 0.9f } })
+    {
+        std::vector<size_t> at;
+        for (int k = 0; k < 5; ++k) at.push_back((size_t) (sr * (0.3 + 0.8 * k)));
+        const size_t n = (size_t) (sr * 4.4);
+        const auto sc = makeKick(kind, n, at, sr);
+        long latency = 0;   // Pre-duck is a small delay the DAW makes up for: the sound comes out that many samples after it went in
+        auto run = [&](float pre, float& lag) {
+            ScRig t(sr);
+            Envelope e; e.points = { { 0.f, 0.f }, { 0.2f, 0.f }, { 0.7f, 1.f }, { 1.f, 0.f } };
+            t.r.allCurves(e);
+            t.r.param("mode", 1.f); t.r.param("hz", 2.f); t.r.param("depth", 1.f); t.r.param("smooth", 0.f);
+            t.r.param("trigger", 1.f); t.r.param("trigThresh", -24.f); t.r.param("trigHold", 50.f); t.r.param("trigPre", pre);
+            t.r.p.updateLatency();
+            auto out = t.render(dc(n, 1.f), sc, { 512 });
+            lag = t.r.p.trigLagWorstMs.load();
+            latency = t.r.p.getLatencySamples();
+            return out[0];
+        };
+        float lag = 0.f, unused = 0.f;
+        const auto without = run(0.f, lag);
+        const float pre = FreeLfoProcessor::recommendedPreMs(lag);
+        const auto with = run(pre, unused);
+        const long withLatency = latency;
+        juce::String name = juce::String("kickstart_") + juce::String(kind.shape) + ".csv";
+        auto f = open(name.toRawUTF8(), "t_ms,kick,gain_no_preduck,gain_preduck");
+        const size_t k0 = at[3];
+        for (long i = -(long) (0.004 * sr); i < (long) (0.016 * sr); ++i)
+            row(*f, { (double) i / sr * 1000.0, (double) sc[0][(size_t) ((long) k0 + i)], (double) without[(size_t) ((long) k0 + i)], (double) with[(size_t) ((long) k0 + i + withLatency)] });
+        auto m = open((name + ".info").toRawUTF8(), "lag_ms,preduck_ms,latency_ms");
+        row(*m, { (double) lag, (double) pre, (double) withLatency / sr * 1000.0 });
+    }
+
+    // 2. Crossover bands per slope, and the impulse of Crossover against Linear phase
+    {
+        auto f = open("crossover.csv", "hz,slope_db,low_db,high_db,sum_db");
+        for (int sl = 0; sl < numSlopes; ++sl)
+        {
+            Crossover x; x.prepare(sr); x.setFrequencies(200.0, 2500.0); x.setSlope((Slope) sl);
+            const size_t N = 16384;
+            std::vector<std::complex<double>> lo(N), hi(N), sum(N);
+            for (size_t i = 0; i < N; ++i) { double o[3]; x.process2(0, i == 0 ? 1.0 : 0.0, o); lo[i] = o[0]; hi[i] = o[2]; sum[i] = o[0] + o[2]; }
+            zerophase::fft(lo, false); zerophase::fft(hi, false); zerophase::fft(sum, false);
+            for (size_t k = 1; k < N / 2; k += 6)
+            {
+                const double hz = (double) k * sr / (double) N;
+                if (hz < 20.0) continue;
+                row(*f, { hz, (double) sl, 20.0 * std::log10(std::max(1e-9, std::abs(lo[k]))), 20.0 * std::log10(std::max(1e-9, std::abs(hi[k]))), 20.0 * std::log10(std::max(1e-9, std::abs(sum[k]))) });
+            }
+        }
+        auto g = open("impulse.csv", "t_ms,crossover,linear_phase");
+        Sig xo, lin; long xoLat = 0, linLat = 0;
+        for (int engine : { 0, 2 })
+        {
+            Rig r(sr, 512);
+            r.param("mb", 1.f); r.param("mbEngine", (float) engine);
+            r.param("depth", 0.f); r.param("depthL", 0.f); r.param("depthM", 0.f); r.param("depthH", 0.f);
+            r.p.updateLatency();
+            Stereo in { Sig(12000), Sig(12000) };
+            in[0][1000] = in[1][1000] = 1.f;
+            (engine == 0 ? xo : lin) = r.render(in, 512)[0];
+            (engine == 0 ? xoLat : linLat) = r.p.getLatencySamples();
+        }
+        for (long i = 900; i < 1000 + linLat + 700; ++i) row(*g, { (double) (i - 1000) / sr * 1000.0, (double) xo[(size_t) i], (double) lin[(size_t) i] });
+    }
+
+    // 3. Spectral duck: spectrum of a saw under a kick (off and on), and how the cut comes and goes for three lengths
+    {
+        const size_t n = (size_t) (sr * 1.2), k0 = (size_t) (sr * 0.3);
+        const auto kick = kicks(n, { k0 }, sr);
+        Stereo saw { Sig(n), Sig(n) };
+        for (size_t i = 0; i < n; ++i)   // a saw at 55 Hz: every harmonic, so the picture shows which ones are cut
+        {
+            double v = 0.0;
+            for (int h = 1; h <= 90; ++h) v += std::sin(2.0 * pi * 55.0 * h * (double) i / sr) / h;
+            saw[0][i] = saw[1][i] = (float) (0.35 * v);
+        }
+        auto run = [&](float amount, float len) { ScRig t(sr); t.r.param("depth", 0.f); t.r.param("spectraAmt", amount); t.r.param("spectraLen", len); return t.render(saw, kick, { 512 })[0]; };
+        const auto off = run(0.f, 250.f), on = run(1.f, 250.f);
+        const size_t N = 8192, from = k0 + (size_t) (0.03 * sr);
+        std::vector<std::complex<double>> a(N), b(N);
+        for (size_t i = 0; i < N; ++i) { const double w = 0.5 - 0.5 * std::cos(2.0 * pi * (double) i / (double) N); a[i] = off[from + i] * w; b[i] = on[from + i] * w; }
+        zerophase::fft(a, false); zerophase::fft(b, false);
+        auto f = open("spectralduck_spectrum.csv", "hz,off_db,on_db");
+        for (size_t k = 2; k < N / 2 && (double) k * sr / (double) N < 1200.0; ++k)
+            row(*f, { (double) k * sr / (double) N, 20.0 * std::log10(std::max(1e-9, std::abs(a[k]) * 4.0 / (double) N)), 20.0 * std::log10(std::max(1e-9, std::abs(b[k]) * 4.0 / (double) N)) });
+        const auto l100 = run(1.f, 100.f), l250 = run(1.f, 250.f), l500 = run(1.f, 500.f);
+        auto g = open("spectralduck_time.csv", "t_ms,kick,len100,len250,len500");
+        for (size_t t = 0; t + 480 <= n - k0 && t < (size_t) (0.7 * sr); t += 480)   // 10 ms steps: the loudest low-end level in each, relative to the uncut sound
+        {
+            auto level = [&](const Sig& x) { double e = 0.0, r0 = 0.0; for (size_t i = t; i < t + 480; ++i) { e += (double) x[k0 + i] * x[k0 + i]; r0 += (double) off[k0 + i] * off[k0 + i]; } return 10.0 * std::log10(std::max(1e-12, e / std::max(1e-12, r0))); };
+            double kp = 0.0; for (size_t i = t; i < t + 480; ++i) kp = std::max(kp, (double) std::fabs(kick[0][k0 + i]));
+            row(*g, { (double) t / sr * 1000.0, kp, level(l100), level(l250), level(l500) });
+        }
+    }
+
+    // 5. Trigger detection: the kick, what the detector hears, where it fires
+    {
+        struct T { const char* file; KickKind kind; bool full; };
+        const T cases[] = { { "trigger_0.csv", { "click + body", 0, 0.9f }, false }, { "trigger_2.csv", { "slow attack", 2, 0.9f }, false },
+                            { "trigger_4.csv", { "click, body 4 ms later", 4, 0.9f }, false }, { "trigger_3.csv", { "click only", 3, 0.9f }, true } };
+        for (const auto& c : cases)
+        {
+            const size_t n = (size_t) (sr * 0.5), k0 = (size_t) (sr * 0.05);
+            const auto kick = makeKick(c.kind, n, { k0 }, sr);
+            TriggerDetector d; d.prepare(sr); d.setThresholdDb(-24.0); d.setHoldMs(50.0); d.setFullBand(c.full);
+            auto f = open(c.file, "t_ms,kick,heard,found");
+            double foundAt = -1.0, onset = -1.0;
+            for (size_t i = 0; i < (size_t) (0.04 * sr) + k0; ++i)
+            {
+                const bool hit = d.process((double) kick[0][i]);
+                if (hit && foundAt < 0.0) foundAt = ((double) i - (double) k0) / sr * 1000.0;
+                if (onset < 0.0 && i >= k0 && std::fabs(kick[0][i]) > 0.02f) onset = ((double) i - (double) k0) / sr * 1000.0;
+                if (i + (size_t) (0.004 * sr) >= k0) row(*f, { ((double) i - (double) k0) / sr * 1000.0, (double) kick[0][i], d.level(), hit ? 1.0 : 0.0 });
+            }
+            auto m = open((juce::String(c.file) + ".info").toRawUTF8(), "found_ms,onset_ms,threshold");
+            row(*m, { foundAt, onset, std::pow(10.0, -24.0 / 20.0) });
+        }
+    }
+
+    // 6. CPU: average share of one core, per feature and sample rate (stereo, blocks of 512, kick in the sidechain)
+    {
+        struct Feat { const char* name; std::function<void(Rig&)> set; };
+        const Feat feats[] = {
+            { "Single band", [](Rig&) {} },
+            { "Multiband Crossover", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 0.f); } },
+            { "Multiband Dynamic EQ", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 1.f); } },
+            { "Multiband Linear phase", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 2.f); } },
+            { "Single + Trigger", [](Rig& r) { r.param("trigger", 1.f); } },
+            { "Single + Spectral duck", [](Rig& r) { r.param("spectraAmt", 1.f); } },
+            { "Single + Ring mod", [](Rig& r) { r.param("ringAmt", 1.f); } },
+            { "Single + Adaptive", [](Rig& r) { r.param("adaptive", 1.f); } },
+            { "Everything on (Dynamic EQ)", [](Rig& r) { r.param("mb", 1.f); r.param("mbEngine", 1.f); r.param("trigger", 1.f); r.param("spectraAmt", 1.f); r.param("ringAmt", 1.f); r.param("adaptive", 1.f); r.param("clip", 1.f); } },
+        };
+        auto f = open("cpu.csv", "feature,sample_rate,percent");
+        for (const auto& feat : feats)
+            for (const double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+            {
+                const size_t n = (size_t) (rate * 3.0);
+                std::vector<size_t> at;
+                for (double t = 0.1; t < 2.9; t += 0.46) at.push_back((size_t) (rate * t));
+                const auto kick = makeKick({ "k", 0, 0.9f }, n, at, rate);
+                const auto in = noise(n, 5, 0.3f);
+                double best = 1e9;
+                for (int rep = 0; rep < 2; ++rep)
+                {
+                    ScRig t(rate);
+                    feat.set(t.r); t.r.param("depth", 1.f); t.r.p.updateLatency();
+                    const auto t0 = std::chrono::steady_clock::now();
+                    t.render(in, kick, { 512 });
+                    best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                }
+                f->writeText(juce::String(feat.name) + "," + juce::String(rate, 0) + "," + juce::String(100.0 * best / 3.0, 3) + "\n", false, false, nullptr);
+            }
+    }
+}
+
 static void testMeasurements()
 {
     section("23. Measurements: level in vs out, distortion (THD+N), aliasing, reported latency");
@@ -3557,6 +3820,7 @@ int main()
     testTiming();
     testModeSwitchMatch();
     testSidechainBus();
+    testPreDuckDefault();
     testSidechainTrigger();
     testState();
     testDamagedProjects();
@@ -3577,6 +3841,7 @@ int main()
     testEffectPictures();
     testRingLength();
     testMeasurements();
+    if (const char* plots = std::getenv("LFO_PLOTS_DIR")) { writeMeasurementPlots(juce::File(plots)); writeMoreMeasurementPlots(juce::File(plots)); }
     testLinkedNames();
     testBadValues();
     testRealTimeSafety();

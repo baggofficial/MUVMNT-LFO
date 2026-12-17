@@ -1180,7 +1180,7 @@ void EnvelopeEditor::mouseUp(const juce::MouseEvent&)
 
 void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    if (markerX() >= 0.f && markerTab().contains(e.position))   // double-click the Pre-duck handle: back to none
+    if (markerX() >= 0.f && markerTab().contains(e.position))   // double-click the Pre-duck handle: back to the default
     {
         if (auto* prm = proc.apvts.getParameter("trigPre"))
         {

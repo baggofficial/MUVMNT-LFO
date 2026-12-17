@@ -103,7 +103,7 @@ The example uses 8 ms of Pre-duck. Use **Auto pre-duck** to set it for your own 
 - **Sidechain trigger** is off by default. When enabled, each detected kick starts the curve in any rate mode. The curve plays once and waits for the next kick.
 - **Threshold** sets the level a kick has to reach. The meter works even with Trigger off. Double-click the marker to reset it.
 - **Hold-off:** the shortest time between two kicks (5 to 500 ms). The default 60 ms suits 1/16 rolls at up to about 200 bpm.
-- **Pre-duck** (0 to 30 ms, off by default) delays the sound so the curve can start before the kick. Your DAW receives the delay for compensation. In Linear phase it uses the existing delay.
+- **Pre-duck** (0 to 30 ms, 3 ms by default) delays the sound so the curve can start before the kick, which keeps the first milliseconds of the kick clear. Set it to 0 for no delay at all. Your DAW receives the delay for compensation. In Linear phase it uses the existing delay.
 - **KICK line** marks the estimated start of the kick. Drag the handle at the top to set Pre-duck or double-click it to reset. Try the **Pre-duck pump** preset, or draw a fall from full volume to silence inside the tinted area. A shorter cycle gives you more room to draw.
 - **Double-click the dashed line** to pin a point at zero. Drag it vertically to adjust the level or double-click it to remove it. While Trigger waits for a kick, the playhead rests at the start of the cycle.
 - The lamp in the panel and on the **Trigger** key flashes on every kick it finds.
@@ -278,7 +278,7 @@ For a single kick it holds the curve down for the first 30 ms, then brings the b
 
 ## Which mode should I use?
 
-Start with **Full Band**. Switch to **Multiband** if you need different ducking for the lows, mids and highs. The plugin reports zero latency by default. Only **Pre-duck**, **Adaptive** and **Linear phase** add host-compensated delay.
+Start with **Full Band**. Switch to **Multiband** if you need different ducking for the lows, mids and highs. The plugin reports zero latency until you turn on the Trigger, which brings its 3 ms **Pre-duck** (set it to 0 for none). Only **Pre-duck**, **Adaptive** and **Linear phase** add host-compensated delay.
 
 | You want | Try |
 |---|---|
@@ -409,7 +409,7 @@ Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issu
 
 ## Engineering and design decisions
 
-Full Band adds no latency by default. Pre-duck, Adaptive and Linear phase report their latency to the DAW. When Adaptive is active, Pre-duck reuses its look-ahead, so enabling both adds no extra delay.
+Full Band adds no latency by default. Turning on the Trigger adds its Pre-duck (3 ms by default). Pre-duck, Adaptive and Linear phase report their latency to the DAW. When Adaptive is active, Pre-duck reuses its look-ahead, so enabling both adds no extra delay.
 
 | Design principle | How it works in MUVMNT LFO |
 |---|---|
@@ -470,7 +470,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **621 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **625 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
