@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Builds one HTML page of pictures from what LfoAudioTest writes when LFO_PLOTS_DIR is set.
-   Usage: LFO_PLOTS_DIR=out ./LfoAudioTest && python3 tests/make_report.py out   (standard library only)"""
+   Usage: LFO_PLOTS_DIR=out ./LfoAudioTest && python3 tests/make_report.py out [svg_dir]   (standard library only)"""
 import base64, csv, os, sys
 
 D = sys.argv[1] if len(sys.argv) > 1 else "."
+SAVE_DIR = sys.argv[2] if len(sys.argv) > 2 else None   # optional: also write standalone SVG charts here (for the README)
+if SAVE_DIR: os.makedirs(SAVE_DIR, exist_ok=True)
 BG, GRID, TXT = "#16212c", "#2a3a4a", "#9ab"
 COL = ["#6cf", "#fc6", "#f66", "#9e6", "#c9f", "#f9c"]
 
@@ -15,7 +17,7 @@ def info(name):
     r = rows(name + ".info")[0]
     return {k: float(v) for k, v in r.items()}
 
-def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False, w=900, h=300, vlines=(), hlines=(), note="", step=False):
+def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False, w=900, h=300, vlines=(), hlines=(), note="", step=False, save=None):
     import math
     L, R, T, B = 56, 14, 12, 34
     def X(x):
@@ -55,6 +57,12 @@ def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False
         leg.append(f'<span style="color:{c}">&#9632;</span> {name}')
     g.append(f'<text x="{w/2-30:.0f}" y="{h-3}" fill="{TXT}" font-size="11">{xlabel}</text>')
     g.append(f'<text x="2" y="9" fill="{TXT}" font-size="11">{ylabel}</text>')
+    if save and SAVE_DIR:   # a standalone SVG for the README: the same chart with its title and legend inside
+        head = "".join(f'<text x="{L + 170 * i}" y="44" fill="{c}" font-size="12">&#9632; {n}</text>' for i, (n, _, c) in enumerate(series))
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h + 52}" viewBox="0 0 {w} {h + 52}" font-family="sans-serif">'
+               f'<rect width="{w}" height="{h + 52}" fill="{BG}"/><text x="{L}" y="20" fill="#dde" font-size="15" font-weight="bold">{title}</text>{head}'
+               f'<g transform="translate(0,52)">{"".join(g)}</g></svg>')
+        open(os.path.join(SAVE_DIR, save + ".svg"), "w").write(svg)
     return f'<h3>{title}</h3><div class="leg">{" &nbsp; ".join(leg)}</div><svg width="{w}" height="{h}" style="background:{BG}">{"".join(g)}</svg>' + (f'<p class="note">{note}</p>' if note else "")
 
 def col(rs, xk, yk):
@@ -73,15 +81,15 @@ for f, t in (("sweep_neutral.png", "Neutral (clipper off)"), ("sweep_soft.png", 
         out.append(f'<h3>{t}</h3><img src="{img(f)}" width="900">')
 out.append("<p class='note'>The extra lines in the clipper pictures are harmonics. The ones that bend back down at the top are aliasing: the clipper does not oversample.</p>")
 tone = rows("tone_spectra.csv")
-out.append(chart([("neutral", col(tone, "hz", "neutral_db"), COL[0])], "hz", 0, 24000, -160, 0, "10 kHz tone, neutral", "Hz", "dB", note="Only the tone, with a floor near -150 dB (the limit of 32-bit audio)."))
-out.append(chart([("soft clipper", col(tone, "hz", "soft_db"), COL[1]), ("hard clipper", col(tone, "hz", "hard_db"), COL[2])], "hz", 0, 24000, -160, 0, "10 kHz tone, soft and hard clipper 1 dB over the ceiling", "Hz", "dB", note="The peaks besides the tone are aliasing."))
+out.append(chart([("neutral", col(tone, "hz", "neutral_db"), COL[0])], "hz", 0, 24000, -160, 0, "10 kHz tone, neutral", "Hz", "dB", save="m-tone-neutral", note="Only the tone, with a floor near -150 dB (the limit of 32-bit audio)."))
+out.append(chart([("soft clipper", col(tone, "hz", "soft_db"), COL[1]), ("hard clipper", col(tone, "hz", "hard_db"), COL[2])], "hz", 0, 24000, -160, 0, "10 kHz tone, soft and hard clipper 1 dB over the ceiling", "Hz", "dB", save="m-tone-clipper", note="The peaks besides the tone are aliasing."))
 
 # 1 kick start
 out.append("<h2>1. Kick start: the sound is gone before the kick is heard</h2><p>The first milliseconds of a kick. The sound is a constant, so its level out is exactly the gain the curve gives it. Without Pre-duck the detector finds the kick a moment late and the sound leaks through; with the recommended Pre-duck the sound is held back a few milliseconds (the plugin tells the DAW, which makes up for it), so the gain is already at zero when the kick's first sample arrives. The red line is hidden behind it where they match.</p>")
 for shape, name in ((0, "Click + body kick"), (4, "Click first, body 4 ms later")):
     rs = rows(f"kickstart_{shape}.csv"); inf = info(f"kickstart_{shape}.csv")
     out.append(chart([("kick (sidechain)", col(rs, "t_ms", "kick"), COL[3]), ("sound level, with Pre-duck", col(rs, "t_ms", "gain_preduck"), COL[0]), ("sound level, no Pre-duck", col(rs, "t_ms", "gain_no_preduck"), COL[2])],
-                     "t_ms", -1 if shape == 0 else -3, 3 if shape == 0 else 12, -1, 1, f"{name}: found {inf['lag_ms']:.2f} ms late, recommended Pre-duck {inf['preduck_ms']:.1f} ms (the DAW makes up its {inf['latency_ms']:.1f} ms delay)", "ms from the first sample of the kick", "level (1 = full)", vlines=[(0, "kick starts", TXT)], hlines=[(0, "", GRID)]))
+                     "t_ms", -1 if shape == 0 else -3, 3 if shape == 0 else 12, -1, 1, f"{name}: found {inf['lag_ms']:.2f} ms late, recommended Pre-duck {inf['preduck_ms']:.1f} ms (the DAW makes up its {inf['latency_ms']:.1f} ms delay)", "ms from the first sample of the kick", "level (1 = full)", save=f"m-kickstart-{shape}", vlines=[(0, "kick starts", TXT)], hlines=[(0, "", GRID)]))
 
 # 2 crossover
 out.append("<h2>2. Crossover and Linear phase</h2><p>The low and high band of a split at 200 Hz for every slope, and their sum (which is a flat line, so the bands add back to the original level).</p>")
@@ -95,25 +103,25 @@ for sl in slopes:
     rr = [r for r in cr if int(float(r["slope_db"])) == sl]
     ser.append((names[sl] + " low", col(rr, "hz", "low_db"), COL[sl % 6]))
     ser.append((names[sl] + " high", col(rr, "hz", "high_db"), COL[sl % 6]))
-out.append(chart(ser, "hz", 20, 20000, -80, 6, "Low and high band, split at 200 Hz", "Hz", "dB", log=True, vlines=[(200, "200 Hz", TXT)], hlines=[(-3, "-3 dB", GRID)]))
+out.append(chart(ser, "hz", 20, 20000, -80, 6, "Low and high band, split at 200 Hz", "Hz", "dB", log=True, save="m-crossover-bands", vlines=[(200, "200 Hz", TXT)], hlines=[(-3, "-3 dB", GRID)]))
 ser = [(names[sl] + " sum", [(float(r["hz"]), float(r["sum_db"])) for r in cr if int(float(r["slope_db"])) == sl], COL[sl % 6]) for sl in slopes]
 out.append(chart(ser, "hz", 20, 20000, -3, 3, "Low + high added together (zoomed on 0 dB)", "Hz", "dB", log=True, note="Flat: the split loses nothing. (Crossover mode shifts phase, not level.)"))
 im = rows("impulse.csv")
-out.append(chart([("Crossover", col(im, "t_ms", "crossover"), COL[2]), ("Linear phase", col(im, "t_ms", "linear_phase"), COL[0])], "t_ms", float(im[0]["t_ms"]), float(im[-1]["t_ms"]), -0.4, 1.1, "Impulse through the plugin, flat curves", "ms after the click went in", "level",
+out.append(chart([("Crossover", col(im, "t_ms", "crossover"), COL[2]), ("Linear phase", col(im, "t_ms", "linear_phase"), COL[0])], "t_ms", float(im[0]["t_ms"]), float(im[-1]["t_ms"]), -0.4, 1.1, "Impulse through the plugin, flat curves", "ms after the click went in", "level", save="m-impulse",
                  note="Crossover keeps the click at once but smears its phase. Linear phase delays everything by the same amount (shown as the single spike) and does not change the shape of it."))
 
 # 3 spectral duck
 out.append("<h2>3. Spectral duck</h2><p>A saw wave under a kick. Spectral duck cuts the frequencies the kick is made of and leaves the rest.</p>")
 sp = rows("spectralduck_spectrum.csv")
-out.append(chart([("Spectral duck off", col(sp, "hz", "off_db"), COL[3]), ("Spectral duck 100%", col(sp, "hz", "on_db"), COL[0])], "hz", 20, 1200, -80, 0, "Spectrum of the saw, 30 to 330 ms after the kick", "Hz", "dB", log=True, note="Each peak is a harmonic. The low ones, where the kick is, are cut; the higher ones are left alone."))
+out.append(chart([("Spectral duck off", col(sp, "hz", "off_db"), COL[3]), ("Spectral duck 100%", col(sp, "hz", "on_db"), COL[0])], "hz", 20, 1200, -80, 0, "Spectrum of the saw, 30 to 330 ms after the kick", "Hz", "dB", log=True, save="m-spectral-duck-spectrum", note="Each peak is a harmonic. The low ones, where the kick is, are cut; the higher ones are left alone."))
 st = rows("spectralduck_time.csv")
-out.append(chart([("Length 100 ms", col(st, "t_ms", "len100"), COL[2]), ("Length 250 ms", col(st, "t_ms", "len250"), COL[1]), ("Length 500 ms", col(st, "t_ms", "len500"), COL[0])], "t_ms", 0, 700, -40, 3, "How loud the saw is after the kick, against uncut", "ms after the kick", "dB", hlines=[(0, "uncut", GRID)], note="Each Length sets how long the cut lasts before the sound is back at full level."))
+out.append(chart([("Length 100 ms", col(st, "t_ms", "len100"), COL[2]), ("Length 250 ms", col(st, "t_ms", "len250"), COL[1]), ("Length 500 ms", col(st, "t_ms", "len500"), COL[0])], "t_ms", 0, 700, -40, 3, "How loud the saw is after the kick, against uncut", "ms after the kick", "dB", save="m-spectral-duck-length", hlines=[(0, "uncut", GRID)], note="Each Length sets how long the cut lasts before the sound is back at full level."))
 
 # 5 trigger
 out.append("<h2>5. Trigger detection</h2><p>What the detector hears and when it fires. Threshold is -24 dB (the dashed line). The detector only listens below 150 Hz unless Full band is on, so a kick whose body comes later is found later, which is why Pre-duck exists.</p>")
 for shape, name in ((0, "Click + body"), (2, "Slow attack sine"), (4, "Click first, body 4 ms later (low-pass detector)"), (3, "Click only (Full band on)")):
     rs = rows(f"trigger_{shape}.csv"); inf = info(f"trigger_{shape}.csv")
-    out.append(chart([("kick", col(rs, "t_ms", "kick"), COL[3]), ("what the detector hears", col(rs, "t_ms", "heard"), COL[1])], "t_ms", -4, 40, -1, 1, f"{name}: found {inf['found_ms']:.2f} ms after the first sample", "ms from the first sample of the kick", "level",
+    out.append(chart([("kick", col(rs, "t_ms", "kick"), COL[3]), ("what the detector hears", col(rs, "t_ms", "heard"), COL[1])], "t_ms", -4, 40, -1, 1, f"{name}: found {inf['found_ms']:.2f} ms after the first sample", "ms from the first sample of the kick", "level", save=f"m-trigger-{shape}",
                      vlines=[(inf["found_ms"], "found", COL[2])], hlines=[(inf["threshold"], "threshold", COL[0])]))
 
 # 6 cpu
