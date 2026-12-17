@@ -19,7 +19,7 @@ def info(name):
 
 def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False, w=900, h=300, vlines=(), hlines=(), note="", step=False, save=None):
     import math
-    L, R, T, B = 56, 14, 12, 34
+    L, R, T, B = 56, 14, 22, 34
     def X(x):
         if log:
             return L + (math.log10(max(x, 1e-9)) - math.log10(xmin)) / (math.log10(xmax) - math.log10(xmin)) * (w - L - R)
@@ -36,11 +36,15 @@ def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False
             if xmin <= v <= xmax:
                 g.append(f'<line y1="{T}" y2="{h-B}" x1="{X(v):.1f}" x2="{X(v):.1f}" stroke="{GRID}"/><text x="{X(v)-12:.1f}" y="{h-18}" fill="{TXT}" font-size="11">{v if v<1000 else str(v//1000)+"k"}</text>')
     else:
-        k = 0
-        ticks = 8
-        for i in range(ticks + 1):
-            v = xmin + (xmax - xmin) * i / ticks
+        import math as _m
+        span = xmax - xmin
+        raw = span / 8
+        mag = 10 ** _m.floor(_m.log10(raw))
+        stepv = next(m * mag for m in (1, 2, 5, 10) if m * mag >= raw)
+        v = _m.ceil(xmin / stepv) * stepv
+        while v <= xmax + 1e-9:
             g.append(f'<line y1="{T}" y2="{h-B}" x1="{X(v):.1f}" x2="{X(v):.1f}" stroke="{GRID}"/><text x="{X(v)-10:.1f}" y="{h-18}" fill="{TXT}" font-size="11">{v:g}</text>')
+            v += stepv
     for v, lab, c in vlines:
         g.append(f'<line y1="{T}" y2="{h-B}" x1="{X(v):.1f}" x2="{X(v):.1f}" stroke="{c}" stroke-dasharray="4 3"/><text x="{X(v)+4:.1f}" y="{T+12}" fill="{c}" font-size="11">{lab}</text>')
     for v, lab, c in hlines:
@@ -56,7 +60,7 @@ def chart(series, xkey, xmin, xmax, ymin, ymax, title, xlabel, ylabel, log=False
         g.append(f'<polyline fill="none" stroke="{c}" stroke-width="1.6" points="{" ".join(pts)}"/>')
         leg.append(f'<span style="color:{c}">&#9632;</span> {name}')
     g.append(f'<text x="{w/2-30:.0f}" y="{h-3}" fill="{TXT}" font-size="11">{xlabel}</text>')
-    g.append(f'<text x="2" y="9" fill="{TXT}" font-size="11">{ylabel}</text>')
+    g.append(f'<text x="{L}" y="13" fill="{TXT}" font-size="11">{ylabel}</text>')
     if save and SAVE_DIR:   # a standalone SVG for the README: the same chart with its title and legend inside
         head = "".join(f'<text x="{L + 170 * i}" y="44" fill="{c}" font-size="12">&#9632; {n}</text>' for i, (n, _, c) in enumerate(series))
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h + 52}" viewBox="0 0 {w} {h + 52}" font-family="sans-serif">'
@@ -89,7 +93,8 @@ out.append("<h2>1. Kick start: the sound is gone before the kick is heard</h2><p
 for shape, name in ((0, "Click + body kick"), (4, "Click first, body 4 ms later")):
     rs = rows(f"kickstart_{shape}.csv"); inf = info(f"kickstart_{shape}.csv")
     out.append(chart([("kick (sidechain)", col(rs, "t_ms", "kick"), COL[3]), ("sound level, with Pre-duck", col(rs, "t_ms", "gain_preduck"), COL[0]), ("sound level, no Pre-duck", col(rs, "t_ms", "gain_no_preduck"), COL[2])],
-                     "t_ms", -1 if shape == 0 else -3, 3 if shape == 0 else 12, -1, 1, f"{name}: found {inf['lag_ms']:.2f} ms late, recommended Pre-duck {inf['preduck_ms']:.1f} ms (the DAW makes up its {inf['latency_ms']:.1f} ms delay)", "ms from the first sample of the kick", "level (1 = full)", save=f"m-kickstart-{shape}", vlines=[(0, "kick starts", TXT)], hlines=[(0, "", GRID)]))
+                     "t_ms", -1 if shape == 0 else -3, 3 if shape == 0 else 12, -1, 1, f"{name}", "ms from the first sample of the kick", "kick (green) and how loud the sound is (1 = full, 0 = silent)", save=f"m-kickstart-{shape}", vlines=[(0, "kick starts", TXT), (inf["lag_ms"], f"found {inf['lag_ms']:.2f} ms in: red sound cut off here", COL[2])], hlines=[(0, "", GRID)],
+                     note=f"Without Pre-duck (red) the sound plays at full level until the kick is found, {inf['lag_ms']:.2f} ms after it starts. With the recommended Pre-duck of {inf['preduck_ms']:.1f} ms (blue) the sound is held back by that much (the DAW makes up the delay), so it is already silent when the kick starts."))
 
 # 2 crossover
 out.append("<h2>2. Crossover and Linear phase</h2><p>The low and high band of a split at 200 Hz for every slope, and their sum (which is a flat line, so the bands add back to the original level).</p>")

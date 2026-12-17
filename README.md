@@ -390,7 +390,7 @@ python3 tests/make_report.py out docs/images/measurements
 
 ![Spectrum of a 10 kHz tone through the soft and hard clipper, with aliasing peaks](docs/images/measurements/m-tone-clipper.svg)
 
-**Kick start.** The sound's level in the first milliseconds of a kick. Without Pre-duck the detector needs a moment (0.33 ms here) to find the kick; with the default 3 ms Pre-duck the sound is already at zero when the kick's first sample arrives. A kick whose body comes late is found later and needs more:
+**Kick start.** The kick (green) and how loud the sound is (1 = full level, 0 = silent), in the first milliseconds of a kick. The red line is the sound without Pre-duck: it plays at full level until the detector finds the kick (0.33 ms in here), so a little leaks through. The blue line is the sound with Pre-duck: it is held back by a few milliseconds (the DAW makes up for the delay), so it is already silent when the kick starts. The default is 3 ms. A kick whose body comes late is found later and needs more:
 
 ![Sound level around a click + body kick, with and without Pre-duck](docs/images/measurements/m-kickstart-0.svg)
 
