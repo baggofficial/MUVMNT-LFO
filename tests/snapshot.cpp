@@ -633,7 +633,7 @@ static bool offsetPreviewRegression(const juce::File& dir)
 // Header: nothing overlaps, the light/dark button sits just left of Reset, and dark is the default.
 static bool headerRegression(const juce::File& dir, bool inLive)
 {
-    FreeLfoProcessor p(inLive);
+    FreeLfoProcessor p(inLive, false);
     p.setRateAndBufferSizeDetails(48000.0, 512);
     p.prepareToPlay(48000.0, 512);
     bool ok = true;
@@ -665,10 +665,6 @@ static bool headerRegression(const juce::File& dir, bool inLive)
                 if (auto* t = dynamic_cast<juce::TextButton*>(child)) if (t->getButtonText() == "Reset curve") reset = child;
                 if (auto* slider = dynamic_cast<juce::Slider*>(child)) if (slider->isBar()) grid = child;
             }
-            const bool hasPdc = std::any_of(bars.begin(), bars.end(), [](auto* child) {
-                return child->getName() == "MUVMNT PDC" && child->getWidth() >= 56;
-            });
-            if (hasPdc != inLive) found = false;
             if (!(theme && preset && bypass && reset && grid)) { found = false; continue; }
             for (size_t i = 0; i < bars.size(); ++i)
             {

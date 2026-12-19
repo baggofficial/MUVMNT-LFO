@@ -162,10 +162,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
         l.add(std::make_unique<AudioParameterFloat>(ParameterID { "gain" + String(bandSuffix(b)), 1 }, String(names[b]) + " Volume",
                                                     NormalisableRange<float>(minBandDb, maxBandDb, 0.1f), 0.f,
                                                     AudioParameterFloatAttributes().withLabel("dB")));
-    // The older way to reach this plug-in from Max: samples / 2^20 over live.remote~, once the user has configured it. Appended, so the order
-    // other hosts see is unchanged. The Max device now uses the program index instead (LiveSync.h).
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "livePdc", 1 }, "MUVMNT PDC",
-                                                NormalisableRange<float>(0.f, (float) maxLiveDelay, 1.f), 0.f));
     return l;
 }
 
@@ -181,9 +177,9 @@ int FreeLfoProcessor::parseDivisionText(const juce::String& text)
     return -1;
 }
 
-FreeLfoProcessor::FreeLfoProcessor() : FreeLfoProcessor(juce::PluginHostType().isAbletonLive()) {}
+FreeLfoProcessor::FreeLfoProcessor() : FreeLfoProcessor(juce::PluginHostType().isAbletonLive(), true) {}
 
-FreeLfoProcessor::FreeLfoProcessor(bool inLive)
+FreeLfoProcessor::FreeLfoProcessor(bool inLive, bool talkToCompanion)
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)
@@ -191,7 +187,6 @@ FreeLfoProcessor::FreeLfoProcessor(bool inLive)
       liveHost(inLive),
       apvts(*this, nullptr, "STATE", createLayout())
 {
-    pLiveDelay = apvts.getRawParameterValue("livePdc");
     pMode = apvts.getRawParameterValue("mode");
     pDivision = apvts.getRawParameterValue("division");
     pDotted = apvts.getRawParameterValue("dotted");
@@ -251,6 +246,11 @@ FreeLfoProcessor::FreeLfoProcessor(bool inLive)
                 }
     }
     startTimerHz(10); // tells the DAW when a link (or the band count) changes what a parameter is called
+    if (liveHost && talkToCompanion)
+    {
+        linkHub = std::make_unique<juce::SharedResourcePointer<LiveLink::Hub>>();
+        (*linkHub)->add(this);
+    }
 
     for (int b = 0; b < 3; ++b)
     {
@@ -292,10 +292,17 @@ static inline float readParam(const std::atomic<float>* p, float fallback) noexc
     return std::isfinite(v) ? v : fallback;
 }
 
+FreeLfoProcessor::~FreeLfoProcessor()
+{
+    stopTimer();
+    if (linkHub) (*linkHub)->remove(this);
+}
+
 int FreeLfoProcessor::liveDelaySamples() const noexcept
 {
     if (! liveHost) return 0;
-    return juce::roundToInt(juce::jlimit(0.f, (float) maxLiveDelay, readParam(pLiveDelay, 0.f)));
+    // Only the companion sets this, and only while it keeps renewing it.
+    return juce::jlimit(0, maxLiveDelay, linkPdcSamples.load(std::memory_order_relaxed));
 }
 
 void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -366,7 +373,7 @@ void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     }
     scTrigDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
     scDelayed.setSize(2, juce::jmax(samplesPerBlock, 8192));
-    setLatencySamples(wantedLatency());
+    setLatencySamples(reportedLatency());
     dynEq.reset();
     kickPos = 0; kickWritten.store(0); kickDone = {};
     for (int b = 0; b < 3; ++b)
@@ -2104,8 +2111,6 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
 void FreeLfoProcessor::getStateInformation(juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
-    // The correction belongs to the current routing, never to a preset or saved project.
-    state.getChildWithProperty("id", "livePdc").setProperty("value", 0.f, nullptr);
     state.setProperty("envelope", juce::String(getEnvelope().serialize()), nullptr);
     state.setProperty("envLow", juce::String(getEnvelope(1).serialize()), nullptr);
     state.setProperty("envMid", juce::String(getEnvelope(2).serialize()), nullptr);
@@ -2144,9 +2149,6 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
             juce::StringArray missing;
             for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "ringLen", "ringSens", "adaptive", "spectraAmt", "spectraLen", "trigFull" })
                 if (! state.getChildWithProperty("id", id).isValid()) missing.add(id);
-            auto correction = state.getChildWithProperty("id", "livePdc");
-            if (correction.isValid()) correction.setProperty("value", 0.f, nullptr);
-            else missing.add("livePdc");
             apvts.replaceState(state);
             for (const auto& id : missing)
                 if (auto* prm = apvts.getParameter(id))

@@ -14,16 +14,18 @@
 #include "Headroom.h"
 #include "AutoAlign.h"
 #include "SpectralDuck.h"
+#include "LiveLink.h"
 
-class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer
+class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer, public LiveLink::Client
 {
 public:
     FreeLfoProcessor();
-    explicit FreeLfoProcessor(bool inLive);
+    // inLive: behave as inside Ableton Live. talkToCompanion: also open the companion link (tests turn it off).
+    explicit FreeLfoProcessor(bool inLive, bool talkToCompanion = true);
     const bool liveHost;
     static constexpr int maxLiveDelay = 1048576;
     int liveDelaySamples() const noexcept;
-    ~FreeLfoProcessor() override { stopTimer(); }
+    ~FreeLfoProcessor() override;
     // Linked controls rename their parameter to "All Bands ...": this tells the DAW if that has changed (message thread)
     void refreshParameterNames();
     // The Multiband types (the "mbEngine" parameter's choices)
@@ -31,7 +33,16 @@ public:
     // Linear phase, Adaptive and Pre-duck report their latency to the host. Called from
     // the processor's timer (message thread), so a change of type reaches the DAW within about 100 ms.
     int wantedLatency() const;
-    void updateLatency() { if (const int l = wantedLatency(); l != getLatencySamples()) setLatencySamples(l); }
+    // What the host is told. While the Live companion probes this instance it is a distinctive number instead.
+    int reportedLatency() const { const int p = linkProbeSamples.load(); return p >= 0 ? p : wantedLatency(); }
+    void updateLatency() { if (const int l = reportedLatency(); l != getLatencySamples()) setLatencySamples(l); }
+
+    // The Live companion link (see LiveLink.h). These only store numbers, so any thread may call them.
+    juce::uint32 linkId() const override { return linkIdValue; }
+    int linkOwnLatency() const override { return wantedLatency(); }
+    void linkProbe(int samples) override { linkProbeSamples.store(samples); linkProbeStamp.store(juce::Time::getMillisecondCounter()); }
+    void linkPdc(int samples) override { linkPdcSamples.store(samples); linkPdcStamp.store(juce::Time::getMillisecondCounter()); }
+    bool linkHasCorrection() const { return linkPdcSamples.load() >= 0; }
 
     static constexpr float minBandDb = -12.f, maxBandDb = 6.f; // the range of a Multiband band's volume
     // what shows as 0.0 dB is a gain of exactly 1, whatever rounding the host's 0..1 value went through
@@ -258,7 +269,18 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    void timerCallback() override { refreshParameterNames(); updateLatency(); }
+    void timerCallback() override { refreshParameterNames(); linkExpire(); updateLatency(); }
+    // A probe or a correction that the companion stops renewing (deleted, switched off, crashed) lapses by itself.
+    void linkExpire()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (linkProbeSamples.load() >= 0 && now - linkProbeStamp.load() > LiveLink::probeLapseMs) linkProbeSamples.store(-1);
+        if (linkPdcSamples.load() >= 0 && now - linkPdcStamp.load() > LiveLink::pdcLapseMs) linkPdcSamples.store(-1);
+    }
+    const juce::uint32 linkIdValue = (juce::uint32) juce::Random::getSystemRandom().nextInt(juce::Range<int>(1, 0x7fffffff));
+    std::atomic<int> linkProbeSamples { -1 }, linkPdcSamples { -1 }; // -1 = none
+    std::atomic<juce::uint32> linkProbeStamp { 0 }, linkPdcStamp { 0 };
+    std::unique_ptr<juce::SharedResourcePointer<LiveLink::Hub>> linkHub;
     int namedState = 0; // the link settings the DAW was last told about; 0 = nothing linked
     void syncTable(int slot);
     // audio thread: which graph was recorded during the last playback (0 = single, 1 = multiband); -1 = none, because
@@ -562,7 +584,6 @@ private:
     float bandSmoothed[3] = { 1.f, 1.f, 1.f };
     int bandLastBin[3] = { -1, -1, -1 };
 
-    std::atomic<float>* pLiveDelay = nullptr;
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pDivision = nullptr;
     std::atomic<float>* pDotted = nullptr;

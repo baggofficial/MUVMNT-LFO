@@ -73,7 +73,6 @@ private:
     BypassButton bypassBtn;        // top right, beside Reset
     juce::TextButton dotBtn { juce::String::fromUTF8("\xE2\x80\xA2") }, tripBtn { "3" }; // dotted / triplet, like Xfer's LFO Tool
     std::vector<juce::Rectangle<int>> separators; // thin lines between the groups of the two bars (set by resized())
-    TriggerKey pdcBtn { "PDC", 3.5f, false };
     ThemeToggle themeBtn;
     FrameRateButton fpsBtn;        // left of the light / dark button
     bool thirtyFps = false;
@@ -104,7 +103,6 @@ private:
     void setMultiband(bool on);
     void timerCallback() override // automation / project load changed "mb" or the dotted / triplet switches
     {
-        if (proc.liveHost) pdcBtn.setLit(proc.liveDelaySamples() > 0);
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
         triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);

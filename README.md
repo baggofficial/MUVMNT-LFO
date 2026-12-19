@@ -94,12 +94,13 @@ By default the sidechain only shows your kick and feeds **Auto Curve**, and the 
 
 ### Ableton Live Sync companion (development build)
 
-Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9. **It needs MUVMNT LFO 0.1.10 beta or newer, which adds the PDC button.** Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.10-beta).
+Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9 that corrects this. **It needs a MUVMNT LFO build that includes the link (this development version).** Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.10-beta) or build it with `python3 MaxForLive/build.py`.
 
-1. Keep Delay Compensation on. Drop one copy of the Max device on Main.
-2. On each MUVMNT LFO, unfold the device with the small triangle in its title bar, enable **Configure**, open the plug-in window, click **PDC** in MUVMNT’s top bar, then turn Configure off. Check for **MUVMNT PDC** in Live’s panel. Leave this parameter at zero and don’t automate it.
-3. To skip this step for future instances, right-click the plug-in device header and choose **Save as Default Configuration**. This saves the whole current parameter list for that plug-in.
-4. Check the linked count on the Max device. The PDC lamp lights when a nonzero correction reaches that instance. After changing a chain, allow the device to update before playback or export.
+1. Keep Delay Compensation on. Drop one copy of the Max device on Main. That's all: there's nothing to configure or click, and new MUVMNT LFO instances are picked up by themselves.
+2. The device shows how many instances are linked. Linking happens while Live is stopped, so stop playback after adding an instance and give it a few seconds. Don't change the chain during an export.
+3. Save the device in your default Live template if you want it in every new Set.
+
+**How it finds the instances.** Live can't tell a plug-in which device it is. So MUVMNT LFO (only when it runs inside Live) and the Max device talk over UDP on your own computer (ports 47431 and 47432; the plug-in listens on 127.0.0.1 only). The device asks one instance at a time to briefly report a different latency to Live, sees which device in the Set changed, and then sends that instance its correction. Latency reported to Live returns to normal right after. If the device is removed or switched off, the instances drop the correction by themselves within a few seconds. A firewall that blocks local UDP would stop the link, and then MUVMNT LFO behaves as it does without the device.
 
 <details>
 <summary>Tested in Live 12.4.17 on macOS</summary>
@@ -118,13 +119,14 @@ A 1 kHz tone went through Limiter lookahead devices, then MUVMNT, and I compared
 
 </details>
 
-The companion reads nearby device latencies in samples and adjusts the Sync clock for Full Band and Multiband. It adds no audio delay. The effect leaves Phase Offset, Hz, sidechain Trigger and other hosts’ timing alone. **Switch off the Max device and wait a second before deleting it.** This clears the linked values. If you delete it while active, Live can keep the last value. Click PDC on each unlinked plug-in to reset it, or add the companion again and switch it off.
+The companion reads nearby device latencies in samples and adjusts the Sync clock for Full Band and Multiband. It adds no audio delay. The effect leaves Phase Offset, Hz, sidechain Trigger and other hosts’ timing alone. 
 
 **What is and isn't covered (first version):**
 
-- Up to 32 configured instances, on audio and MIDI tracks, serial paths inside racks, Group tracks (after the slowest child) and Return tracks (after the slowest track in the Set).
+- Any number of instances, on audio and MIDI tracks, serial paths inside racks, Group tracks (after the slowest child) and Return tracks (after the slowest track in the Set).
 - **Not covered:**
   - **Main track:** a MUVMNT on Main is skipped.
+  - **Drum Rack return chains** and the sidechain *Audio From* latency are not followed.
   - **Track Delay:** the mixer's Track Delay setting is not read.
   - **Routing between tracks:** other tracks routed into a group, and one track feeding another through its output routing, are not followed.
   - **Sidechain routing:** the sidechain input is not followed.

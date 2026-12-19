@@ -33,7 +33,7 @@ label('MUVMNT   /   LIVE SYNC', 9, 12, mint, 1)
 status = label('Waiting for Live', 41, 16, white, 1)
 detail = label('Reading the Set…', 67, 12, muted)
 label('SYNC ONLY     •     AUDIO PASSES THROUGH', 133, 10, muted, 1)
-label('Turn off before removing this device', 101, 12, white)
+label('Links MUVMNT LFO automatically', 101, 12, white)
 audio = dict(ins=2, outs=2, outlettype=['signal', 'signal'])
 source = box('plugin~', 310, 20, **audio)
 sink = box('plugout~', 310, 110, **audio)
@@ -49,20 +49,11 @@ connect(defer, 0, js)
 connect(js, 2, status)
 connect(js, 3, detail)
 
-# Static slots avoid modifying the patch while Live is processing audio.
-count = 32
-route = 'route ' + ' '.join(map(str, range(count)))
-mapping = box(route, 20, 480, count + 1, count + 1, w=760)
-values = box(route, 20, 520, count + 1, count + 1, w=760)
-connect(js, 0, mapping)
-connect(js, 1, values)
-for i in range(count):
-    x, y = 20 + i % 4 * 246, 590 + i // 4 * 90
-    prefix = box('prepend id', x + 84, y)
-    remote = box('live.remote~ @normalized 1 @smoothing 0', x, y + 34, 2, 1, w=236)
-    connect(mapping, i, prefix)
-    connect(prefix, 0, remote, 1)
-    connect(values, i, remote)
+# The plug-ins and this device talk over UDP on this computer only (see Source/LiveLink.h).
+udp_out = box('udpsend 127.0.0.1 47431', 20, 480, outs=0, w=220)
+udp_in = box('udpreceive 47432 @outputformat rawbytes', 300, 480, ins=1, outs=2, w=300)
+connect(js, 0, udp_out)
+connect(udp_in, 0, js)
 
 patch = dict(fileversion=1, appversion=dict(major=9, minor=0, revision=0,
              architecture='x64', modernui=1), classnamespace='box',

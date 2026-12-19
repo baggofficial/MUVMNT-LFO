@@ -162,7 +162,7 @@ struct Rig
     double sr;
 
     explicit Rig(double sampleRate = 48000.0, int maxBlock = 512, bool live = false)
-        : owned(std::make_unique<FreeLfoProcessor>(live)), sr(sampleRate)
+        : owned(std::make_unique<FreeLfoProcessor>(live, false)), sr(sampleRate)
     {
         p.setPlayHead(&host);
         p.setRateAndBufferSizeDetails(sr, maxBlock);
@@ -1155,6 +1155,84 @@ static void testFuzz()
 }
 
 // ---------------------------------------------------------------------------------------------
+// 9b. The Live companion link: one-line UDP messages on this computer only
+// ---------------------------------------------------------------------------------------------
+static void testLiveLink()
+{
+    section("9b. Live companion link");
+    using LiveLink::Message;
+    check(LiveLink::parse("mvl who").kind == Message::who, "link: who");
+    const auto probe = LiveLink::parse("mvl probe 123 77");
+    check(probe.kind == Message::probe && probe.id == 123 && probe.samples == 77, "link: probe");
+    const auto pdc = LiveLink::parse("mvl pdc 9 1048576");
+    check(pdc.kind == Message::pdc && pdc.id == 9 && pdc.samples == 1048576, "link: pdc");
+    check(LiveLink::parse("mvl end 0").kind == Message::end, "link: end all");
+    check(LiveLink::parse("mvl pdc 9 -5").kind == Message::none && LiveLink::parse("mvl pdc 0 5").kind == Message::none &&
+          LiveLink::parse("mvl pdc 9").kind == Message::none && LiveLink::parse("hello").kind == Message::none &&
+          LiveLink::parse("mvl probe 9 99999999999999999999").samples <= LiveLink::maxProbeSamples &&
+          LiveLink::parse("mvl probe x 5").kind == Message::none,
+          "link: malformed messages are ignored and numbers are limited");
+
+    // These need the two local ports. Skip them if something else (a real Live with MUVMNT loaded) holds them.
+    juce::DatagramSocket companion(false);
+    companion.setEnablePortReuse(false);
+    bool bound = companion.bindToPort(LiveLink::toCompanion, "127.0.0.1");
+    {
+        juce::DatagramSocket probe(false);
+        probe.setEnablePortReuse(false);
+        bound = bound && probe.bindToPort(LiveLink::toPlugins, "127.0.0.1");
+    }
+    if (! bound) { std::printf("  [skip] link: the local ports are in use by another program, loopback checks not run\n"); return; }
+    auto send = [](const juce::String& text) {
+        juce::DatagramSocket out(false);
+        out.write("127.0.0.1", LiveLink::toPlugins, text.toRawUTF8(), (int) text.getNumBytesAsUTF8());
+    };
+    auto receive = [&]() -> juce::String {
+        char buffer[128] = {};
+        if (companion.waitUntilReady(true, 1500) != 1) return {};
+        juce::String from; int port = 0;
+        const int n = companion.read(buffer, 127, false, from, port);
+        return n > 0 ? juce::String::fromUTF8(buffer, n) : juce::String();
+    };
+
+    auto rig = std::make_unique<FreeLfoProcessor>(true, true);
+    const auto id = rig->linkId();
+    const auto hello = receive();
+    check(hello == "mvl hello " + juce::String(id) + " 0", "link: a new instance says hello with its own latency", hello.toStdString());
+    send("mvl who");
+    check(receive() == hello, "link: who is answered");
+
+    auto waitFor = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 100 && ! done(); ++i) juce::Thread::sleep(10);
+        return done();
+    };
+    send("mvl probe " + juce::String(id + 1) + " 99"); // another instance's id
+    juce::Thread::sleep(100);
+    check(rig->reportedLatency() == 0, "link: a probe for another instance is ignored");
+    send("mvl probe " + juce::String(id) + " 99");
+    check(waitFor([&] { return rig->reportedLatency() == 99; }), "link: a probe makes the instance report that latency");
+    rig->updateLatency();
+    check(rig->getLatencySamples() == 99 && rig->linkOwnLatency() == 0, "link: the host is told, the real latency is unchanged");
+    send("mvl end " + juce::String(id));
+    check(waitFor([&] { return rig->reportedLatency() == 0; }), "link: end restores the real latency");
+    rig->updateLatency();
+    check(rig->getLatencySamples() == 0, "link: the host is told again");
+
+    check(rig->liveDelaySamples() == 0 && ! rig->linkHasCorrection(), "link: no correction before the companion sends one");
+    send("mvl pdc " + juce::String(id) + " 256");
+    check(waitFor([&] { return rig->liveDelaySamples() == 256; }), "link: the companion's correction is used");
+    send("mvl pdc " + juce::String(id) + " 0");
+    check(waitFor([&] { return rig->linkHasCorrection() && rig->liveDelaySamples() == 0; }), "link: a correction of zero counts");
+
+    rig.reset();
+    {
+        FreeLfoProcessor other(false, true);
+        check(other.liveDelaySamples() == 0, "link: outside Live nothing is opened");
+    }
+    check(juce::SharedResourcePointer<LiveLink::Hub>()->isListening(), "link: the hub can be recreated after the last instance left");
+}
+
+// ---------------------------------------------------------------------------------------------
 // 9. Timing at 130 bpm
 // ---------------------------------------------------------------------------------------------
 static void testTiming()
@@ -1169,10 +1247,10 @@ static void testTiming()
             r->param("mb", engine < 0 ? 0.f : 1.f);
             if (engine >= 0) r->param("mbEngine", (float) engine);
             r->param("offset", 0.125f);
-            r->param("livePdc", 1764.f);
             r->host.bpm = 167;
             r->host.ppq = 23.75;
         }
+        live.p.linkPdc(1764); // what the companion sends
         live.host.ppq += 1764.0 * 167 / 60 / 44100;
         const auto input = noise(12000, 51);
         const auto a = live.render(input, 197), b = reference.render(input, 197);
@@ -1182,16 +1260,17 @@ static void testTiming()
     }
     {
         Rig live(48000, 512, true), other;
-        live.param("livePdc", 12345.f);
-        other.param("livePdc", 12345.f);
+        live.p.linkPdc(12345);
+        other.p.linkPdc(12345);
         check(live.p.liveDelaySamples() == 12345 && other.p.liveDelaySamples() == 0, "PDC is ignored outside Live");
         live.param("mode", 1.f); other.param("mode", 1.f);
         const auto input = dc(4096, 1.f);
         check(live.render(input) == other.render(input), "PDC leaves free-running Hz unchanged");
         juce::MemoryBlock state;
         live.p.getStateInformation(state);
-        live.p.setStateInformation(state.getData(), (int) state.getSize());
-        check(live.p.liveDelaySamples() == 0, "PDC is never restored from saved state");
+        Rig fresh(48000, 512, true);
+        fresh.p.setStateInformation(state.getData(), (int) state.getSize());
+        check(fresh.p.liveDelaySamples() == 0, "PDC is never part of saved state");
     }
     struct Rate { const char* name; int division; bool dotted, triplet; };
     for (auto rate : { Rate { "1/4", 5, false, false }, Rate { "1/8 triplet", 6, false, true }, Rate { "1/2 dotted", 4, true, false }, Rate { "1 bar", 3, false, false }, Rate { "1/16", 7, false, false } })
@@ -3852,6 +3931,7 @@ int main()
     testRobustness();
     testFuzz();
     testTiming();
+    testLiveLink();
     testModeSwitchMatch();
     testSidechainBus();
     testPreDuckDefault();
