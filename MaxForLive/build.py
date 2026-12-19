@@ -54,6 +54,7 @@ udp_out = box('udpsend 127.0.0.1 47431', 20, 480, outs=0, w=220)
 udp_in = box('udpreceive 47432 @outputformat rawbytes', 300, 480, ins=1, outs=2, w=300)
 connect(js, 0, udp_out)
 connect(udp_in, 0, js)
+connect(js, 1, udp_in)
 
 patch = dict(fileversion=1, appversion=dict(major=9, minor=0, revision=0,
              architecture='x64', modernui=1), classnamespace='box',

@@ -5,7 +5,7 @@
 // instance to report a distinctive latency for a moment and looks at which device's latency_in_samples changed. Once an
 // instance and a device are matched, the correction for that device is sent to that instance.
 inlets = 1;
-outlets = 4; // 0: UDP out (rawbytes), 2: status line, 3: detail line
+outlets = 4; // 0: UDP out (rawbytes), 1: port for udpreceive, 2: status line, 3: detail line
 const maxDelay = 1048576;
 const probeMin = 9, probeMax = 255, probeTimeout = 1500, probePoll = 50, probeRenew = 400;
 const tickMs = 1000, instanceLapse = 6000, maxAttempts = 3, retryMs = 2000;
@@ -27,6 +27,8 @@ let probeRun = null;
 let nextProbe = 0;
 let active = false;
 let announced = false;
+let standingDown = false;
+const listenPort = 47432, idlePort = 47439;
 
 // ---- UDP --------------------------------------------------------------------------------------------------------------
 
@@ -100,12 +102,21 @@ function latencyOf(id) {
     return Number.isInteger(n) ? n : null;
 }
 
+// Other copies of this device in the Set. The copy with the lowest id that is switched on does the work.
+function noteCompanion(d, id, stats) {
+    if (/^MUVMNT Live Sync/i.test(d.getstring('name')) || /^MUVMNT Live Sync/i.test(d.getstring('class_display_name'))) {
+        watch(d, 'is_active');
+        stats.companions.push({id, on: Number(d.get('is_active')) !== 0});
+    }
+}
+
 function readChain(parent, start, targets, stats) {
     watch(parent, 'devices');
     let delay = start;
     for (const id of ids(parent, 'devices')) {
         const d = obj(id);
         const kind = d.getstring('class_name');
+        noteCompanion(d, id, stats);
         if (kind === 'PluginDevice') {
             const name = d.getstring('class_display_name');
             if (/^MUVMNT LFO/i.test(name) || /^MUVMNT LFO/i.test(d.getstring('name'))) {
@@ -233,7 +244,7 @@ function scan() {
     watching = new Set();
     visited = new Set();
     const targets = new Map();
-    const stats = {skipped: 0};
+    const stats = {skipped: 0, companions: []};
     try {
         if (!selfDevice) selfDevice = new LiveAPI(null, 'this_device');
         const self = selfDevice;
@@ -278,6 +289,29 @@ function scan() {
         // the send levels are (tested: a latent track at -inf still sets the delay).
         watch(song, 'return_tracks');
         for (const id of ids(song, 'return_tracks')) readChain(obj(id), latest, targets, stats);
+        // The Main track is only searched for other copies of this device.
+        watch(song, 'master_track');
+        for (const id of ids(song, 'master_track')) {
+            const main = obj(id);
+            watch(main, 'devices');
+            for (const device of ids(main, 'devices')) noteCompanion(obj(device), device, stats);
+        }
+
+        const selfId = Number(self.id);
+        const first = stats.companions.filter(c => c.on).map(c => c.id).sort((a, b) => a - b)[0];
+        const standDown = first !== undefined && first < selfId;
+        if (standDown !== standingDown) {
+            standingDown = standDown;
+            // A second copy listening on the same port could take the plug-ins' replies from the first.
+            outlet(1, 'port', standDown ? idlePort : listenPort);
+        }
+        if (standDown) {
+            links.clear();
+            values.clear();
+            outlet(2, 'set', 'Inactive');
+            outlet(3, 'set', 'Another MUVMNT Live Sync is already running');
+            return;
+        }
 
         for (const [device, inst] of links)
             if (!targets.has(device) || !instances.has(inst)) links.delete(device);

@@ -98,7 +98,7 @@ Live can report a beat position that leads the audio after a plug-in with lookah
 
 1. Keep Delay Compensation on. Drop one copy of the Max device on Main. That's all: there's nothing to configure or click, and new MUVMNT LFO instances are picked up by themselves.
 2. The device shows how many instances are linked. Linking happens while Live is stopped, so stop playback after adding an instance and give it a few seconds. Don't change the chain during an export.
-3. Save the device in your default Live template if you want it in every new Set.
+3. Save the device in your default Live template if you want it in every new Set. If two copies are in the Set, the one with the lowest ID that is switched on works and the other shows "Inactive".
 
 **How it finds the instances.** Live can't tell a plug-in which device it is. So MUVMNT LFO (only when it runs inside Live) and the Max device talk over UDP on your own computer (ports 47431 and 47432; the plug-in listens on 127.0.0.1 only). The device asks one instance at a time to briefly report a different latency to Live, sees which device in the Set changed, and then sends that instance its correction. Latency reported to Live returns to normal right after. If the device is removed or switched off, the instances drop the correction by themselves within a few seconds. A firewall that blocks local UDP would stop the link, and then MUVMNT LFO behaves as it does without the device.
 

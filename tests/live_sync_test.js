@@ -19,7 +19,7 @@ const bytes = text => [...text].map(c => c.charCodeAt(0));
 function world(model, plugins) {
     const sent = [];
     let clock = 1000;
-    const state = {model, plugins, sent, ignoreProbes: false};
+    const state = {model, plugins, sent, ports: [], ignoreProbes: false};
     const context = vm.createContext({
         LiveAPI: class {
             constructor(callback, path) { this.id = path === 'this_device' ? 100 : path === 'live_set' ? 101 : 0; }
@@ -32,6 +32,7 @@ function world(model, plugins) {
         outlet(port, ...args) {
             if (port === 2) state.status = args[1];
             if (port === 3) state.detail = args[1];
+            if (port === 1) state.ports.push(args[0] + ' ' + args[1]);
             if (port !== 0) return;
             assert.equal(args[0], 'rawbytes');
             const text = String.fromCharCode(...args.slice(1));
@@ -187,6 +188,35 @@ const pdcMessages = w => w.sent.filter(t => t.startsWith('mvl pdc'));
     const w = world(m, {5000:{device:4, own:882}});
     w.settle();
     assert.equal(w.status, 'Correction paused');
+}
+
+{ // a second copy of the device: the one with the lowest id that is switched on works, the other stands down
+    const withOther = (id, on) => {
+        const m = chainModel();
+        m[101].master_track = 102;
+        m[102] = {devices:[id]};
+        m[id] = {class_name:'MaxDevice', name:'MUVMNT Live Sync', is_active:on};
+        return m;
+    };
+    const lower = world(withOther(50, 1), {5000:{device:4, own:882}});
+    lower.settle();
+    assert.equal(lower.status, 'Inactive');
+    assert.match(lower.detail, /already running/);
+    assert.deepEqual(lower.sent.filter(t => t.startsWith('mvl probe') || t.startsWith('mvl pdc') || t.startsWith('mvl end')), []);
+    assert.deepEqual(lower.ports, ['port 47439']);
+    lower.model[50].is_active = 0; // the other copy is switched off: this one takes over
+    lower.settle();
+    assert.equal(lower.status.startsWith('1 linked'), true);
+    assert.deepEqual(lower.ports, ['port 47439', 'port 47432']);
+
+    const higher = world(withOther(150, 1), {5000:{device:4, own:882}});
+    higher.settle();
+    assert.equal(higher.status.startsWith('1 linked'), true, 'the copy with the lowest id keeps working');
+    assert.deepEqual(higher.ports, []);
+
+    const off = world(withOther(50, 0), {5000:{device:4, own:882}});
+    off.settle();
+    assert.equal(off.status.startsWith('1 linked'), true, 'a copy that is switched off does not count');
 }
 
 { // messages that are not ours are ignored
