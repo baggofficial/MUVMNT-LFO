@@ -101,7 +101,22 @@ Live can report a beat position that leads the audio after a plug-in with lookah
 3. To skip this step for future instances, right-click the plug-in device header and choose **Save as Default Configuration**. This saves the whole current parameter list for that plug-in.
 4. Check the linked count on the Max device. The PDC lamp lights when a nonzero correction reaches that instance. After changing a chain, allow the device to update before playback or export.
 
-Tested in Live 12.4.17 on macOS with a 1 kHz tone through Limiter lookahead devices, then MUVMNT. Without the companion the curve ducked early by the full upstream delay (5 ms after one Limiter, 11.6 ms after two). With the companion and PDC linked, offline exports matched a MUVMNT instance with no earlier device to within 2 sample-values (16-bit rounding), with one and with two Limiters before it, at 167 and 120 bpm, and again after the Limiter was removed. A real-time recording through Live’s Resampling input showed the same on/off difference in the controlled runs. One earlier real-time take, made soon after linking, showed no correction and I could not reproduce it, so wait a few seconds after changing a chain. Two instances on one track (one before and one after a Limiter) each got their own value (0 and 256) and the export matched a no-latency reference to within 2 sample-values. A track inside a group links like any other. A MUVMNT on a group track follows the slowest child track: with a Limiter on the child and MUVMNT on the group, the export matched the reference to within 2 sample-values, and with the companion off it ducked 5 ms early. On a return track the companion uses the slowest track in the Set, because Live delays a return to match it whatever the send levels are (a Limiter on a track sending at −∞ still set the delay). With two Limiters on a track, the return's export matched the reference to within 2 sample-values; in the same Set with no latent track, the return still ducked 8 ms early and the companion could not see why (it read 3 samples), so returns can be off when something in the Set delays audio without reporting it. Not checked: other Live versions, Windows, sidechains, racks, or automated tempo changes.
+<details>
+<summary>Tested in Live 12.4.17 on macOS</summary>
+
+<br>
+
+A 1 kHz tone went through Limiter lookahead devices, then MUVMNT, and I compared offline exports with a MUVMNT that has no earlier device.
+
+- **Without the companion** the curve ducked early by the full upstream delay: 5 ms after one Limiter, 11.6 ms after two.
+- **With the companion** the exports matched the reference to within 2 sample-values (16-bit rounding), at 167 and 120 bpm, and again after the Limiter was removed.
+- **Real time:** a recording through Live's Resampling input showed the same on/off difference. One early take made right after linking showed no correction and did not repeat, so wait a few seconds after changing a chain.
+- **Two instances on one track:** one before and one after a Limiter got 0 and 256 samples, and the export matched.
+- **Group track:** MUVMNT on a group follows its slowest child. With a Limiter on the child it matched, and with the companion off it ducked 5 ms early.
+- **Return track:** Live delays a return to match the slowest track in the Set, whatever the send levels are, and the companion does the same. With two Limiters on a track it matched. With no latent track the return still ducked 8 ms early and the companion could not see why, so returns can be off when something delays audio without reporting it.
+- **Not checked:** other Live versions, Windows, racks and automated tempo.
+
+</details>
 
 The companion reads nearby device latencies in samples and adjusts the Sync clock for Full Band and Multiband. It adds no audio delay. The effect leaves Phase Offset, Hz, sidechain Trigger and other hosts’ timing alone. **Switch off the Max device and wait a second before deleting it.** This clears the linked values. If you delete it while active, Live can keep the last value. Click PDC on each unlinked plug-in to reset it, or add the companion again and switch it off.
 
