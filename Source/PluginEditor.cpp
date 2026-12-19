@@ -177,6 +177,19 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     reset.onClick = [this] { if (multibandOn()) mbPanel.resetCurve(); else curve.resetCurve(); };
     addAndMakeVisible(reset);
 
+    if (proc.liveHost)
+    {
+        addAndMakeVisible(pdcBtn);
+        pdcBtn.setName("MUVMNT PDC");
+        pdcBtn.setTooltip("Click in Live's Configure mode to expose MUVMNT PDC. Click after unlinking to clear the delay.");
+        pdcBtn.onClick = [this]
+        {
+            auto* p = proc.apvts.getParameter("livePdc");
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(0.f);
+            p->endChangeGesture();
+        };
+    }
     addAndMakeVisible(themeBtn);
     addAndMakeVisible(fpsBtn);
     fpsBtn.onClick = [this] { setFrameRate(thirtyFps ? 60 : 30); };
@@ -460,6 +473,8 @@ void FreeLfoEditor::resized()
     top.removeFromRight(2 * sz::groupGap);
     redoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
     undoBtn.setBounds(top.removeFromRight(26).withSizeKeepingCentre(26, 26));
+
+    if (proc.liveHost) pdcBtn.setBounds(top.removeFromRight(68).reduced(3, 0));
 
     // ---- second bar.  Left, how the sound is processed:  Single / Multiband, then (Multiband only) bands and type.
     //      Right, tools for the curve:  retrigger, handles, snap, grid | presets, reset

@@ -631,9 +631,9 @@ static bool offsetPreviewRegression(const juce::File& dir)
 }
 
 // Header: nothing overlaps, the light/dark button sits just left of Reset, and dark is the default.
-static bool headerRegression()
+static bool headerRegression(const juce::File& dir, bool inLive)
 {
-    FreeLfoProcessor p;
+    FreeLfoProcessor p(inLive);
     p.setRateAndBufferSizeDetails(48000.0, 512);
     p.prepareToPlay(48000.0, 512);
     bool ok = true;
@@ -651,19 +651,24 @@ static bool headerRegression()
         for (const auto size : { juce::Point<int> { 880, 500 }, juce::Point<int> { 960, 610 }, juce::Point<int> { 2000, 1300 } })
         {
             ed.setSize(size.x, size.y);
+            if (inLive && size.x == 880 && c.hz > 0.5f)
+                save(ed.createComponentSnapshot(ed.getLocalBounds()), dir.getChildFile("live-pdc.png"));
             juce::Component *theme = nullptr, *preset = nullptr, *bypass = nullptr, *reset = nullptr, *grid = nullptr;
             std::vector<juce::Component*> bars;
             for (auto* child : ed.getChildren())
             {
                 if (!child->isVisible() || child->getBottom() > theme::size::top + theme::size::globalBar + theme::size::barGap + theme::size::toolBar) continue;
                 bars.push_back(child);
-                
                 if (dynamic_cast<ThemeToggle*>(child)) theme = child;
                 if (dynamic_cast<PresetButton*>(child)) preset = child;
                 if (dynamic_cast<BypassButton*>(child)) bypass = child;
                 if (auto* t = dynamic_cast<juce::TextButton*>(child)) if (t->getButtonText() == "Reset curve") reset = child;
                 if (auto* slider = dynamic_cast<juce::Slider*>(child)) if (slider->isBar()) grid = child;
             }
+            const bool hasPdc = std::any_of(bars.begin(), bars.end(), [](auto* child) {
+                return child->getName() == "MUVMNT PDC" && child->getWidth() >= 56;
+            });
+            if (hasPdc != inLive) found = false;
             if (!(theme && preset && bypass && reset && grid)) { found = false; continue; }
             for (size_t i = 0; i < bars.size(); ++i)
             {
@@ -2793,7 +2798,8 @@ int main(int argc, char** argv)
     passed &= gridStopsRegression();
     passed &= themeRegression();
     passed &= offsetPreviewRegression(dir);
-    passed &= headerRegression();
+    passed &= headerRegression(dir, false);
+    passed &= headerRegression(dir, true);
     passed &= gridContrastRegression();
     {   // the preset popup, rendered headless
         PaperLookAndFeel laf;

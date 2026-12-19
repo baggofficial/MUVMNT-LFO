@@ -16,18 +16,46 @@ by ear and by looking at the graph.
 - Report plainly what was tested and what was not. A passing test is not the same as having heard it in the DAW.
 - Don't build the parked "Multiband clip lines" idea (undecided).
 
-## State at handover (13 December 2026)
+## Handover (19 December 2026)
 
-- Last release: v0.1.7-beta. `CMakeLists.txt` says 0.1.8, which is **not released**.
-- Last pushed commit: `9fad513`. CI passed for it.
-- **Uncommitted work in the tree** (built, tests passed, installed locally, not yet committed, not run through CI, so not built on Windows):
-  - Performance: Adaptive's per-kick comparison is now cheap (signals are low-passed and thinned as they arrive); the Multiband band
-    picture only filters the shown band and only the new stretch.
-  - Graph pictures of what Spectral duck (blue strip) and Ring mod (purple line) do, while the Kick FX panel is open.
-  - Ring mod **Length** and **Sensitivity**. Delay greys out while Adaptive is in force.
-  - New **Kick FX** dropdown (`KickFxPanel.h`); Align keeps Auto align, Delay and Adaptive.
-  - "Spectra" renamed to **Spectral duck** (`SpectralDuck.h`). Parameter IDs are still `spectraAmt` / `spectraLen`; keep them, saved projects use them.
-- Waiting on the owner: how the Kick FX panel, the name "Spectral duck" and Ring Length feel in FL Studio.
+**Next task — make MUVMNT Live Sync work by dropping one Max for Live device on Main (Master).** Existing and newly added MUVMNT LFO instances should link automatically, with no Configure step, PDC click, saved default, manual offset or kick input. The owner wants the workflow of [Cableguys PDC AutoFix](https://www.cableguys.com/blog/pdc-autofix). Its internal implementation is unknown. Keep FL Studio and other DAWs working as before. Add no audio latency.
+
+- Local `main` and the local `origin/main` reference were at `679d97b`. The README links to v0.1.9-beta. CMake says 0.1.10. The companion and matching VST3 changes are committed locally, unreleased and untested in CI.
+- Preserve the working tree. Modified files include `README.md`, `Source/PluginProcessor.*`, `Source/PluginEditor.*`, `tests/audio_test.cpp`, `tests/snapshot.cpp` and this handover. **Untracked** files in `MaxForLive/` and `tests/live_sync_test.js` are essential. A plain `git diff` misses them.
+- The released VST3 remains installed. It lacks the new PDC input. The companion is installed in Live's User Library under Max Audio Effect. All temporary probe and Dev VST3s were removed and Live rescanned. Test tracks and devices were removed. The existing unsaved Live Set was left open. Preserve it.
+- **Auto-link investigation (Live 12.4.17 Trial, tested in Live):** every route that avoids Configure failed. (1) A fresh VST3 shows only "Device On" in the LOM `parameters`; a plugin's parameter is invisible to Max until the user runs Configure. (2) `PluginDevice.selected_preset_index` works without Configure, but Live reports `presets=["Default"]` even when the plugin exposes 1729 JUCE programs, so the index cannot carry data. (3) Live auto-populates parameters only below a plugin parameter-count threshold (Options.txt `PluginAutoPopulateThreshold`); our 73 real parameters (2151 with JUCE's MIDI-CC emulation, `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` removes those) were not auto-populated. The default threshold is unknown; getting under it would need fewer parameters. (4) Live does deliver track name and colour to the plugin (`AudioProcessor::updateTrackProperties`), so a name+colour match against a file the companion writes is possible, but ambiguous for duplicate names or two instances on one track. (5) The Live PDC delay itself is only readable by the companion (`latency_in_samples`). Untested: lower threshold via a Live device preset with the parameter pre-configured.
+- **Audio check in Live 12.4.17 (done):** tone through Limiter (Lookahead preset) then a dev MUVMNT copy, 167 bpm, 1/4 Sync. Offline export, solo per track. Unlinked: curve about 5 ms early versus a no-latency reference. Linked (Configure + PDC click, companion on Main): max sample difference 2 (16-bit dither) over the whole 27-bar clip. After deleting the Limiter the PDC value returned to 0 and the export still matched. Not done: real-time playback, FL Studio rerun, groups/returns/sidechain/racks, tempo changes.
+- **Second Live check (done):** offline exports with one Limiter (256 samples) and two (512) before the dev copy matched the reference at 167 and 120 bpm (max diff 2). Real time (Resampling input, solo track, record): companion on = matches reference; companion off = 11.5 ms early. One early take right after linking looked uncorrected and did not repeat. Third check: two instances on one track ([A][Limiter][B]) got 0 and 256 and exported to within 2 of the reference; the first export right after configuring B was still uncorrected (5.5 ms early) and a re-export a minute later was correct, the same settling delay as the odd real-time take. A track inside a group links normally. Returns are now supported: Live delays a return's input to the slowest track in the Set whatever the send levels are (a limiter track at -inf still set it), so the companion uses the max of all track ends. Tested: two Limiters on a sending track -> 512 on the return, export within 2 of the reference. With no latent track the return still ducked 8.0 ms (353 samples) early while the companion read 3 samples; deleting the Serum track and the Rainstorm track did not change it, and the source was not found (a Track Delay of 8 ms is a guess; the LOM may not expose it). Other demo-set tracks were not bisected. Groups are now supported: the companion starts a group's chain at the largest end delay of its child tracks (Live aligns children before the group chain). Tested in Live: child [Limiter] + MUVMNT on the group gives 256 and exports to within 2 of the single-instance reference; with the companion off it is 5 ms early. Not tested: sidechain, racks, tempo automation. The old `Live Sync` device on Main is left in the Set. Test tracks and dev copies were removed.
+- Local artifacts under ignored `build/` include `MUVMNT Live Sync Preview.zip` (Apple Silicon VST3, companion, instructions) and `LiveTimingTest/Live-12.4.17-measurements.csv` (probe measurements). Rebuild from source after changes. Avoid shipping diagnostic builds. Prior install permission covered temporary test builds only.
+
+### Why the companion exists
+
+Live can align track audio while a beat-synced plug-in receives a clock ahead of the audio reaching it. See [Ableton's Delay Compensation FAQ](https://help.ableton.com/hc/en-us/articles/209072409-Delay-Compensation-FAQ). Reporting our own latency with `setLatencySamples` does not tell us the delay upstream.
+
+- Tested Live 12.4.17 Trial on Apple Silicon at 44.1 kHz, 167 BPM. A VST3 probe exposed Steinberg's optional `IAudioPresentationLatency` through JUCE's `VST3ClientExtensions::queryIAudioProcessor`. A simulated host successfully queried it and sent values. Live made **zero interface queries and zero latency callbacks** in this test. Finding the interface ID in a host executable proves little.
+- A pulse generated on the beat passed through successive 441-sample delays. The measured offsets against host PPQ were 0, 441, 882, 1323 and 1764 samples (0–40 ms), including with Live Delay Compensation enabled. Toggling compensation didn't correct that clock. This is evidence for the tested chain and Live version only.
+- Sidechain Trigger already starts from received audio hits. Inferring latency from kick position could erase deliberate groove. Preserve Trigger, free-running Hz, MIDI retrigger, user Phase Offset and the plug-in's own Adaptive, Linear phase and Pre-duck timing.
+
+### Working implementation and limitations
+
+- `MaxForLive/companion.js` is embedded in a Max 9 `v8.codebox` by `MaxForLive/build.py`. The self-contained `MUVMNT Live Sync.amxd` passes stereo audio straight through. Regenerate it after JS or patch changes. Update the copy loaded by Live too.
+- One companion on Main watches tracks, devices, rack chains, exposed parameters and [device latency in samples](https://docs.cycling74.com/apiref/lom/device/). It defers changes by 100 ms, sums preceding device delays per path, and uses the rack's aggregate latency downstream. Each target excludes its own latency. Keep the cached numeric Live API IDs. Earlier repeated path-based lookups produced Live log errors during edits. They didn't recur in the final test.
+- The patch uses 32 `live.remote~` slots. It looks for a MUVMNT LFO plug-in and the original parameter name `MUVMNT PDC`. It sends samples divided by 1,048,576 to the appended `livePdc` parameter. The processor gates the correction on Live host detection and subtracts `samples * bpm / (60 * sampleRate)` from the playing host PPQ before the existing timing logic. Saved plug-in state resets the correction to zero.
+- **Current workaround** — expand Live's plug-in panel, enable Configure, click the Live-only PDC button in MUVMNT, then exit Configure. The lamp indicates a nonzero correction. [Save as Default Configuration](https://help.ableton.com/hc/en-us/articles/209073089-Saving-plug-in-parameter-configurations) helps future instances but changes the user's default and leaves existing instances unresolved. Don't change defaults on the user's behalf.
+- Switch off the companion and wait a second before deleting it. Live can retain the last remote value on direct deletion. The current switch-off handler unmaps, waits 150 ms, then zeros enabled MUVMNT PDC controls. If needed, click PDC on an unlinked instance to reset it. The final patch uses Live's device switch. Earlier Clear/Rescan button experiments were removed.
+- Current scope is regular audio and MIDI tracks, including paths inside racks. Main targets are skipped; group tracks follow their slowest child; return tracks follow the slowest track in the Set (other tracks routed into a group are not counted). The companion itself belongs on Main. Track delays, cross-track routing, sidechain alignment, monitoring exceptions and tempo changes during a delay are unresolved. Do not silently assume their offsets.
+
+### What to investigate next
+
+1. **Solve discovery and addressing first.** Live automatically configures up to 64 parameters. The Dev VST3 reported 2,152 including JUCE's MIDI parameters. Live showed no exposed PDC control until Configure. Check whether a supported Live/Max or VST3 API can address an unconfigured parameter. Test on a fresh instance with no saved default. Keep the working manual path until a replacement is proven.
+2. If direct access fails, investigate another way to associate a Max device ID with the corresponding VST3 instance and deliver its own sample count. No alternative has been validated. Track names alone are ambiguous. A shared connection still needs per-instance identity. Avoid blocking, allocations and I/O on the audio thread. Preserve existing parameter IDs, automation and saved projects.
+3. Prove it with two identically named instances **at different points** in one chain, equal track names, insertion before/after loading the companion, duplication, moves, deletion, undo, Set reload and changing lookahead. Check direct companion deletion, bypass, duplicate companions and stale mappings. Aim to clear stale corrections automatically. Verify the audio against a latency-free reference during playback and offline export.
+4. Test groups, returns, sidechains, racks, tempo changes and sample rates separately. Check FL Studio on Mac and Windows for regressions. Document unsupported cases. Keep the owner's install, commit and release rules above.
+
+### What was verified
+
+- In Live, a companion on Main controlled a separate test track. Limiter lookahead changes gave 64, 128 and 256 samples. Two limiters gave 512 or 384 depending on settings. Removing upstream devices returned the control to zero. Two configured instances followed the same change and both reset on switch-off. The final observer revision was retested at 64 → 128 → 256 → 128 → 0 samples. These were parameter readbacks and receiver logs. A corrected audio bounce in Live has **not** been null-tested or auditioned.
+- Headless tests compare compensated audio with a reference at a 1,764-sample offset in Full Band and all three Multiband engines, and check Hz, non-Live gating and saved state. The Node test checks the packaged script against simulated chains. The 880 × 500 Live header PNG was inspected. The updated build hasn't been tested in FL Studio or on Windows. The owner reports the earlier plug-in worked well in FL Studio on both platforms.
 
 ## Where things are
 
@@ -43,6 +71,13 @@ by ear and by looking at the graph.
 
 ## Build and test
 
+For the Max companion, run from the repo root. The Node test also checks that the packaged script matches its source.
+
+```bash
+python3 MaxForLive/build.py
+node tests/live_sync_test.js
+```
+
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFREELFO_BENCH=ON   # only needed when files are added or the folder is new
 ```
@@ -56,7 +91,9 @@ cmake --build build --target FreeLfoTool_VST3 LfoAudioTest LfoSnap LfoMonkey -j8
 ```
 
 ```bash
-./build/LfoSnap_artefacts/Release/LfoSnap /tmp/lfo-snap > /tmp/lfo-snap.log; grep -c FAILED /tmp/lfo-snap.log
+mkdir -p /tmp/lfo-snap
+./build/LfoSnap_artefacts/Release/LfoSnap /tmp/lfo-snap > /tmp/lfo-snap.log 2>&1 && tail /tmp/lfo-snap.log
+grep -c FAILED /tmp/lfo-snap.log
 ```
 
 ```bash
@@ -67,7 +104,7 @@ cmake --build build --target FreeLfoTool_VST3 LfoAudioTest LfoSnap LfoMonkey -j8
 clang++ -std=c++17 tests/envelope_test.cpp -o /tmp/envtest && /tmp/envtest && clang++ -std=c++17 tests/crossover_test.cpp -o /tmp/xotest && /tmp/xotest
 ```
 
-- At handover: 583 audio checks pass, 0 snapshot FAILED, Monkey seeds 7 and 11 OK.
+- Live Sync run on macOS — 632 audio checks passed, 0 failed. Node tests passed. LfoSnap completed with 0 FAILED with display access. Check the executable exit status too. Two sandboxed runs crashed in JUCE popup positioning with zero FAILED lines. Monkey and pure unit tests were not rerun for this change.
 - "the audio thread never stalls waiting for the editor" is timing-based and can fail once on a busy machine; rerun before chasing it.
 - After a UI change, open the PNGs from LfoSnap and look. The smallest window is 880 x 500; panels must fit it.
 - When the check count changes, update it in `README.md`. Update the README when behaviour changes.
@@ -95,6 +132,7 @@ Bump the version in the feature commit, not separately (saves CI minutes).
   **Auto pre-duck** sets Pre-duck to lag + 2.5 ms. The quick duck holds for 5 ms. `testKickOverlap` checks the sound is 60 dB down from the kick's first sample.
   It needs Pre-duck at or above that value, and a kick above the threshold.
 - **Adaptive:** 200 ms look-ahead, re-runs Auto align on each kick and replaces the Delay setting. Not used in Linear phase.
+- Preserve the saved parameter IDs `spectraAmt` and `spectraLen` for Spectral duck. Kick FX contains Spectral duck and Ring mod. Align contains Auto align, Delay and Adaptive.
 - **Spectral duck:** eight band-passes, 30 to 400 Hz, cut in proportion to the kick's level per band. **Length** is a window after each kick.
 - **Ring mod:** gain `1 - amount * env(|kick|) * window`; Smooth sets the follower, Sensitivity scales the kick, Length is the window (top of range = no limit).
 - **Multiband kick view:** whole kick by default; the band view is filtered zero-phase from the raw sidechain so it isn't late.

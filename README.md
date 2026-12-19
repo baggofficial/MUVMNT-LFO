@@ -92,6 +92,35 @@ In other DAWs, route your kick into the plugin's sidechain input in the same way
 
 By default the sidechain only shows your kick and feeds **Auto Curve**, and the curve follows your DAW's tempo. To make each kick start the curve instead, switch on the [sidechain trigger](#sidechain-trigger).
 
+### Ableton Live Sync companion (development build)
+
+Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9. **It requires a MUVMNT LFO build with the PDC button. The 0.1.9 beta download above predates this feature.**
+
+1. Keep Delay Compensation on. Drop one copy of the Max device on Main.
+2. On each MUVMNT LFO, unfold the device with the small triangle in its title bar, enable **Configure**, open the plug-in window, click **PDC** in MUVMNT’s top bar, then turn Configure off. Check for **MUVMNT PDC** in Live’s panel. Leave this parameter at zero and don’t automate it.
+3. To skip this step for future instances, right-click the plug-in device header and choose **Save as Default Configuration**. This saves the whole current parameter list for that plug-in.
+4. Check the linked count on the Max device. The PDC lamp lights when a nonzero correction reaches that instance. After changing a chain, allow the device to update before playback or export.
+
+Tested in Live 12.4.17 on macOS with a 1 kHz tone through Limiter lookahead devices, then MUVMNT. Without the companion the curve ducked early by the full upstream delay (5 ms after one Limiter, 11.6 ms after two). With the companion and PDC linked, offline exports matched a MUVMNT instance with no earlier device to within 2 sample-values (16-bit rounding), with one and with two Limiters before it, at 167 and 120 bpm, and again after the Limiter was removed. A real-time recording through Live’s Resampling input showed the same on/off difference in the controlled runs. One earlier real-time take, made soon after linking, showed no correction and I could not reproduce it, so wait a few seconds after changing a chain. Two instances on one track (one before and one after a Limiter) each got their own value (0 and 256) and the export matched a no-latency reference to within 2 sample-values. A track inside a group links like any other. A MUVMNT on a group track follows the slowest child track: with a Limiter on the child and MUVMNT on the group, the export matched the reference to within 2 sample-values, and with the companion off it ducked 5 ms early. On a return track the companion uses the slowest track in the Set, because Live delays a return to match it whatever the send levels are (a Limiter on a track sending at −∞ still set the delay). With two Limiters on a track, the return's export matched the reference to within 2 sample-values; in the same Set with no latent track, the return still ducked 8 ms early and the companion could not see why (it read 3 samples), so returns can be off when something in the Set delays audio without reporting it. Not checked: other Live versions, Windows, sidechains, racks, or automated tempo changes.
+
+The companion reads nearby device latencies in samples and adjusts the Sync clock for Full Band and Multiband. It adds no audio delay. The effect leaves Phase Offset, Hz, sidechain Trigger and other hosts’ timing alone. **Switch off the Max device and wait a second before deleting it.** This clears the linked values. If you delete it while active, Live can keep the last value. Click PDC on each unlinked plug-in to reset it, or add the companion again and switch it off.
+
+**What is and isn't covered (first version):**
+
+- Up to 32 configured instances, on audio and MIDI tracks, serial paths inside racks, Group tracks (after the slowest child) and Return tracks (after the slowest track in the Set).
+- **Not covered:**
+  - **Main track:** a MUVMNT on Main is skipped.
+  - **Track Delay:** the mixer's Track Delay setting is not read.
+  - **Routing between tracks:** other tracks routed into a group, and one track feeding another through its output routing, are not followed.
+  - **Sidechain routing:** the sidechain input is not followed.
+  - **Tempo automation:** tempo changes during the delay are ignored.
+  - **Returns:** a latency that Live applies without reporting it can leave a return off by a few ms.
+  - **Other hosts:** other Live versions, Windows and macOS Intel builds are untested.
+
+Use the sidechain Trigger for actual kick timing when routing is complex.
+
+To rebuild the self-contained device, run `python3 MaxForLive/build.py`. Run `node tests/live_sync_test.js` to check the packaged script and simulated device chains.
+
 ### Sidechain trigger
 
 Use **Trigger** when the kick falls between beats or skips a beat. Open **Trigger** above the graph and switch on **Sidechain trigger**. Play the quietest kick you want to catch and drag the yellow **Threshold** marker just below its peak.
@@ -514,7 +543,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **625 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **632 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |

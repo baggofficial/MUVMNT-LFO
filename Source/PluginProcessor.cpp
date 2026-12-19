@@ -51,7 +51,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout l;
-
     l.add(std::make_unique<AudioParameterChoice>(ParameterID { "mode", 1 }, "Mode",
                                                  StringArray { "Sync", "Hz" }, 0));
 
@@ -163,6 +162,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
         l.add(std::make_unique<AudioParameterFloat>(ParameterID { "gain" + String(bandSuffix(b)), 1 }, String(names[b]) + " Volume",
                                                     NormalisableRange<float>(minBandDb, maxBandDb, 0.1f), 0.f,
                                                     AudioParameterFloatAttributes().withLabel("dB")));
+    // The older way to reach this plug-in from Max: samples / 2^20 over live.remote~, once the user has configured it. Appended, so the order
+    // other hosts see is unchanged. The Max device now uses the program index instead (LiveSync.h).
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID { "livePdc", 1 }, "MUVMNT PDC",
+                                                NormalisableRange<float>(0.f, (float) maxLiveDelay, 1.f), 0.f));
     return l;
 }
 
@@ -178,13 +181,17 @@ int FreeLfoProcessor::parseDivisionText(const juce::String& text)
     return -1;
 }
 
-FreeLfoProcessor::FreeLfoProcessor()
+FreeLfoProcessor::FreeLfoProcessor() : FreeLfoProcessor(juce::PluginHostType().isAbletonLive()) {}
+
+FreeLfoProcessor::FreeLfoProcessor(bool inLive)
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)
                          .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)),
+      liveHost(inLive),
       apvts(*this, nullptr, "STATE", createLayout())
 {
+    pLiveDelay = apvts.getRawParameterValue("livePdc");
     pMode = apvts.getRawParameterValue("mode");
     pDivision = apvts.getRawParameterValue("division");
     pDotted = apvts.getRawParameterValue("dotted");
@@ -283,6 +290,12 @@ static inline float readParam(const std::atomic<float>* p, float fallback) noexc
 {
     const float v = p->load(std::memory_order_relaxed);
     return std::isfinite(v) ? v : fallback;
+}
+
+int FreeLfoProcessor::liveDelaySamples() const noexcept
+{
+    if (! liveHost) return 0;
+    return juce::roundToInt(juce::jlimit(0.f, (float) maxLiveDelay, readParam(pLiveDelay, 0.f)));
 }
 
 void FreeLfoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -1326,6 +1339,9 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     if (host.playing) scopeRun = editorOpen.load(std::memory_order_relaxed) ? (live.multiband ? 1 : 0) : -1;
 
     const double ppqPerSample = host.bpm / 60.0 / sr;
+    // Live's beat clock leads audio delayed by earlier devices. Only Sync uses this position.
+    if (liveHost && host.havePpq && host.playing)
+        host.ppq -= liveDelaySamples() * ppqPerSample;
     const int fadeN = juce::jmax(8, (int) (fadeMs * 0.001 * sr));
     const float* scAt[2] = { nullptr, nullptr };
 
@@ -2088,6 +2104,8 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
 void FreeLfoProcessor::getStateInformation(juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
+    // The correction belongs to the current routing, never to a preset or saved project.
+    state.getChildWithProperty("id", "livePdc").setProperty("value", 0.f, nullptr);
     state.setProperty("envelope", juce::String(getEnvelope().serialize()), nullptr);
     state.setProperty("envLow", juce::String(getEnvelope(1).serialize()), nullptr);
     state.setProperty("envMid", juce::String(getEnvelope(2).serialize()), nullptr);
@@ -2126,6 +2144,9 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
             juce::StringArray missing;
             for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "ringLen", "ringSens", "adaptive", "spectraAmt", "spectraLen", "trigFull" })
                 if (! state.getChildWithProperty("id", id).isValid()) missing.add(id);
+            auto correction = state.getChildWithProperty("id", "livePdc");
+            if (correction.isValid()) correction.setProperty("value", 0.f, nullptr);
+            else missing.add("livePdc");
             apvts.replaceState(state);
             for (const auto& id : missing)
                 if (auto* prm = apvts.getParameter(id))

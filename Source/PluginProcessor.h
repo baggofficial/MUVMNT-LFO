@@ -19,6 +19,10 @@ class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     FreeLfoProcessor();
+    explicit FreeLfoProcessor(bool inLive);
+    const bool liveHost;
+    static constexpr int maxLiveDelay = 1048576;
+    int liveDelaySamples() const noexcept;
     ~FreeLfoProcessor() override { stopTimer(); }
     // Linked controls rename their parameter to "All Bands ...": this tells the DAW if that has changed (message thread)
     void refreshParameterNames();
@@ -558,6 +562,7 @@ private:
     float bandSmoothed[3] = { 1.f, 1.f, 1.f };
     int bandLastBin[3] = { -1, -1, -1 };
 
+    std::atomic<float>* pLiveDelay = nullptr;
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pDivision = nullptr;
     std::atomic<float>* pDotted = nullptr;

@@ -156,12 +156,13 @@ struct Rig
 {
     // On the heap, as a DAW has it: the plugin object is a few hundred KB, and some tests hold several at once, which is
     // more than the 1 MB of stack a Windows program gets
-    std::unique_ptr<FreeLfoProcessor> owned = std::make_unique<FreeLfoProcessor>();
+    std::unique_ptr<FreeLfoProcessor> owned;
     FreeLfoProcessor& p = *owned;
     FakeHost host;
     double sr;
 
-    explicit Rig(double sampleRate = 48000.0, int maxBlock = 512) : sr(sampleRate)
+    explicit Rig(double sampleRate = 48000.0, int maxBlock = 512, bool live = false)
+        : owned(std::make_unique<FreeLfoProcessor>(live)), sr(sampleRate)
     {
         p.setPlayHead(&host);
         p.setRateAndBufferSizeDetails(sr, maxBlock);
@@ -1159,6 +1160,39 @@ static void testFuzz()
 static void testTiming()
 {
     section("9. Timing: locked to the 130 bpm transport, sample accurate");
+    for (int engine : { -1, 0, 1, 2 })
+    {
+        Rig live(44100, 512, true), reference(44100);
+        for (auto* r : { &live, &reference })
+        {
+            r->allCurves(triangleCurve());
+            r->param("mb", engine < 0 ? 0.f : 1.f);
+            if (engine >= 0) r->param("mbEngine", (float) engine);
+            r->param("offset", 0.125f);
+            r->param("livePdc", 1764.f);
+            r->host.bpm = 167;
+            r->host.ppq = 23.75;
+        }
+        live.host.ppq += 1764.0 * 167 / 60 / 44100;
+        const auto input = noise(12000, 51);
+        const auto a = live.render(input, 197), b = reference.render(input, 197);
+        check(maxDiff(a[0], b[0]) < 1.e-5f && maxDiff(a[1], b[1]) < 1.e-5f &&
+              live.p.getLatencySamples() == reference.p.getLatencySamples(),
+              fmt("Live Sync removes 1764 upstream samples without added latency, engine %d", engine));
+    }
+    {
+        Rig live(48000, 512, true), other;
+        live.param("livePdc", 12345.f);
+        other.param("livePdc", 12345.f);
+        check(live.p.liveDelaySamples() == 12345 && other.p.liveDelaySamples() == 0, "PDC is ignored outside Live");
+        live.param("mode", 1.f); other.param("mode", 1.f);
+        const auto input = dc(4096, 1.f);
+        check(live.render(input) == other.render(input), "PDC leaves free-running Hz unchanged");
+        juce::MemoryBlock state;
+        live.p.getStateInformation(state);
+        live.p.setStateInformation(state.getData(), (int) state.getSize());
+        check(live.p.liveDelaySamples() == 0, "PDC is never restored from saved state");
+    }
     struct Rate { const char* name; int division; bool dotted, triplet; };
     for (auto rate : { Rate { "1/4", 5, false, false }, Rate { "1/8 triplet", 6, false, true }, Rate { "1/2 dotted", 4, true, false }, Rate { "1 bar", 3, false, false }, Rate { "1/16", 7, false, false } })
         for (double startPpq : { 0.0, 7.3 })
