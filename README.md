@@ -12,13 +12,13 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 
 ## Download
 
-### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-macos-vst3.zip)
+### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.10-beta/MUVMNT-LFO-v0.1.10-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.10-beta/MUVMNT-LFO-v0.1.10-beta-macos-vst3.zip)
 
-**0.1.9 beta** · [Installation](#install) · [FL Studio setup](#sidechain-your-kick-fl-studio) · [User guide](#using-it) · [Release notes](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.9-beta) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
+**0.1.10 beta** · [Installation](#install) · [FL Studio setup](#sidechain-your-kick-fl-studio) · [User guide](#using-it) · [Release notes](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.10-beta) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
 
 ![Full Band with a blue point selected on the rising curve over the grey input and pitch-coloured output](docs/images/single-dark.png)
 
-**New in 0.1.9** — Flat knobs and sentence-case labels sit below the graph. Selected points and Bézier handles share the same light blue. The top bar drops the tempo and cycle duration readouts. Audio processing and latency are unchanged from 0.1.8.
+**New in 0.1.10** — An optional [Ableton Live companion](#ableton-live-sync-companion-development-build) keeps tempo-synced ducking on time after plug-ins with lookahead. Other hosts, audio processing and latency are unchanged.
 
 ## Features
 
@@ -59,14 +59,14 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 ## Install
 
 **Windows (VST3, 64-bit)**
-1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-windows-vst3.zip) and unzip it.
+1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.10-beta/MUVMNT-LFO-v0.1.10-beta-windows-vst3.zip) and unzip it.
 2. Copy the `MUVMNT LFO.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 3. Rescan plugins in your DAW.
 
 **macOS (VST3, macOS 11 or newer, Apple Silicon and Intel)**
 
 The Mac version passes the automated tests, but has only been **tried a bit by hand**: in FL Studio on an Apple Silicon Mac.
-1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.9-beta/MUVMNT-LFO-v0.1.9-beta-macos-vst3.zip) and unzip it.
+1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.10-beta/MUVMNT-LFO-v0.1.10-beta-macos-vst3.zip) and unzip it.
 2. Copy `MUVMNT LFO.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (in Finder: **Go > Go to Folder**).
 3. Apple has not notarised the build, so macOS is likely to block it. If you trust the download, remove the block in Terminal:
    ```bash
@@ -79,7 +79,7 @@ Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX a
 
 ## Sidechain your kick (FL Studio)
 
-The walkthrough shows an earlier version of the editor. The routing steps are the same in 0.1.9.
+The walkthrough shows an earlier version of the editor. The routing steps are the same in 0.1.10.
 
 ![Routing the kick to MUVMNT LFO in FL Studio and checking for the gold kick waveform during playback](docs/images/sidechain-setup-fl-studio.webp)
 
@@ -94,7 +94,7 @@ By default the sidechain only shows your kick and feeds **Auto Curve**, and the 
 
 ### Ableton Live Sync companion (development build)
 
-Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9. **It requires a MUVMNT LFO build with the PDC button. The 0.1.9 beta download above predates this feature.**
+Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9. **It needs MUVMNT LFO 0.1.10 beta or newer, which adds the PDC button.** Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.10-beta).
 
 1. Keep Delay Compensation on. Drop one copy of the Max device on Main.
 2. On each MUVMNT LFO, unfold the device with the small triangle in its title bar, enable **Configure**, open the plug-in window, click **PDC** in MUVMNT’s top bar, then turn Configure off. Check for **MUVMNT PDC** in Live’s panel. Leave this parameter at zero and don’t automate it.
@@ -476,7 +476,7 @@ python3 tests/make_report.py out docs/images/measurements
 
 Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps to include:
 
-- the version you have, such as `v0.1.9-beta` (the name of the release you downloaded it from)
+- the version you have, such as `v0.1.10-beta` (the name of the release you downloaded it from)
 - your DAW and its version, and Windows or macOS
 - what you did, what you expected and what happened instead
 - a screenshot of the plugin, if it's about what you see
