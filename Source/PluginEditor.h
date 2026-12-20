@@ -105,7 +105,7 @@ private:
     {
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
-        triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+        triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f || proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
         alignBtn.setLit(proc.apvts.getRawParameterValue("alignMs")->load() > 0.004f || proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
         fxBtn.setLit(proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0004f || proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0004f);
         syncViewButtons();

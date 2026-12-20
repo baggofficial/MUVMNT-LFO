@@ -150,7 +150,8 @@ public:
     std::atomic<bool> adaptReadInvert { false };
     autoalign::Result alignFinish();   // sets "alignMs" and "polarity" when it found something; the result says what
     // Pre-duck is available with the trigger on, or with Adaptive on (its look-ahead makes it free, trigger or not)
-    bool preAvailable() const { return (pTrig != nullptr && pTrig->load() > 0.5f) || adaptSamples() > 0; }
+    bool preAvailable() const { return (pTrig != nullptr && pTrig->load() > 0.5f) || midiTriggerOn() || adaptSamples() > 0; }
+    bool midiTriggerOn() const { return pMidiTrig != nullptr && pMidiTrig->load() > 0.5f; }
     float kickPosition(int slot) const;
     // How many sidechain slices have been recorded in a row at the current rate and offset, per curve slot
     // (up to waveBins = one whole cycle): "curve from kick" must not read leftovers from an earlier setting
@@ -367,7 +368,7 @@ private:
     void processSingle(juce::AudioBuffer<float>& main, const HostInfo& host, const juce::MidiBuffer& midi, int midiOffset,
                        const float* const* scData, int scChannels);
     template <bool useDynamicEq> // two compiled copies, so the crossover path carries nothing of the other one
-    void processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& host, const float* const* scData, int scChannels, bool linear = false);
+    void processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& host, const float* const* scData, int scChannels, int midiOffset, bool linear = false);
 
     // Structure = things that rebuild the signal path. Changing them while playing would click, so the output dips
     // to silence for a few ms around the switch (old path fades out, new path fades in).
@@ -599,7 +600,21 @@ private:
     // Linear phase type the sidechain arrives delayed with the audio, so the curve starts with the delayed kick.
     std::atomic<float> *pTrig = nullptr, *pTrigThresh = nullptr, *pTrigHold = nullptr;
     TriggerDetector trigDet;
-    bool trigWasOn = false;
+    bool trigWasOn = false, trigScWasOn = false, trigUsesSc = false;
+    // MIDI trigger: every note-on starts the curve (once, like a kick). The block's note-on positions are collected once,
+    // from the raw bytes (getMessage() would allocate for long messages on the audio thread); more than this many in one block are ignored.
+    std::atomic<float>* pMidiTrig = nullptr;
+    static constexpr int maxNoteOns = 512;
+    int noteOnAt[maxNoteOns] = {};
+    int noteOnCount = 0;
+    int noteBlockSize = 0;   // the size of the block the positions were relative to last time
+    void collectNoteOns(const juce::MidiBuffer& midi, int numSamples, int delay);
+    // The first note-on at or after `from` that is before `to`, advancing `cursor`; -1 when there is none.
+    int noteOnFrom(int& cursor, int from, int to) const
+    {
+        while (cursor < noteOnCount && noteOnAt[cursor] < from) ++cursor;
+        return cursor < noteOnCount && noteOnAt[cursor] < to ? noteOnAt[cursor] : -1;
+    }
     double trigPos[4] = { 1.0, 1.0, 1.0, 1.0 };   // how far through its cycle each curve is since the last hit: 0..1, 1 = waiting
     int trigFast[4] = { 0, 0, 0, 0 };             // samples left of the quick start after a hit (the duck must not be slowed by declick)
     bool trigBegin(int scChannels);                 // once per piece: is the trigger working now? (also sets its parameters)

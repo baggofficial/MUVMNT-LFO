@@ -162,6 +162,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout FreeLfoProcessor::createLayo
         l.add(std::make_unique<AudioParameterFloat>(ParameterID { "gain" + String(bandSuffix(b)), 1 }, String(names[b]) + " Volume",
                                                     NormalisableRange<float>(minBandDb, maxBandDb, 0.1f), 0.f,
                                                     AudioParameterFloatAttributes().withLabel("dB")));
+    // Appended, so the order other hosts see is unchanged
+    l.add(std::make_unique<AudioParameterBool>(ParameterID { "midiTrig", 1 }, "MIDI Trigger", false));
     return l;
 }
 
@@ -197,6 +199,7 @@ FreeLfoProcessor::FreeLfoProcessor(bool inLive, bool talkToCompanion)
     pOffset = apvts.getRawParameterValue("offset");
     pRetrigger = apvts.getRawParameterValue("retrigger");
     pTrig = apvts.getRawParameterValue("trigger");
+    pMidiTrig = apvts.getRawParameterValue("midiTrig");
     pTrigThresh = apvts.getRawParameterValue("trigThresh");
     pTrigHold = apvts.getRawParameterValue("trigHold");
     pTrigPre = apvts.getRawParameterValue("trigPre");
@@ -714,7 +717,7 @@ kickfit::Result FreeLfoProcessor::fitCurveToKick(int slot, kickfit::Style style)
     if (result.status == kickfit::Status::ok)
     {
         // with the sidechain trigger the curve is played once per kick: up at both ends, down on the kick line
-        if (pTrig != nullptr && pTrig->load() > 0.5f && cycle > 1e-4)
+        if ((pTrig != nullptr && pTrig->load() > 0.5f || midiTriggerOn()) && cycle > 1e-4)
             kickfit::forTrigger(result.curve, (float) (readParam(pTrigPre, 0.f) * 0.001 / cycle));
         applyCurve(result.curve, slot);
     }
@@ -986,20 +989,46 @@ void FreeLfoProcessor::matchRateForModeSwitch(const juce::String& suffix, bool t
 // ---- Sidechain trigger ----
 bool FreeLfoProcessor::trigBegin(int scChannels)
 {
-    const bool on = pTrig != nullptr && pTrig->load() > 0.5f && scChannels > 0;
+    const bool scOn = pTrig != nullptr && pTrig->load() > 0.5f && scChannels > 0;
+    const bool on = scOn || midiTriggerOn();   // a kick in the sidechain, or a MIDI note, starts the curve
+    trigUsesSc = scOn;
     if (on != trigWasOn)
-    {   // switched on or off (or the sidechain came or went): start from rest, the curve waits for the first kick
+    {   // switched on or off (or the sidechain came or went): start from rest, the curve waits for the first hit
         trigDet.reset();
         for (int i = 0; i < 4; ++i) { trigPos[i] = 1.0; trigFast[i] = 0; }
         trigWasOn = on;
     }
-    if (on)
+    else if (scOn != trigScWasOn) trigDet.reset();
+    trigScWasOn = scOn;
+    if (scOn)
     {
         trigDet.setThresholdDb(readParam(pTrigThresh, -24.f));
         trigDet.setHoldMs(readParam(pTrigHold, 60.f));
         trigDet.setFullBand(readParam(pTrigFull, 0.f) > 0.5f);
     }
     return on;
+}
+
+// `delay` is how late the audio comes out compared with the notes (Linear phase, Adaptive), less the pre-duck: a note starts its curve then,
+// as a kick in the sidechain does. Notes that fall after this block are kept for the next.
+void FreeLfoProcessor::collectNoteOns(const juce::MidiBuffer& midi, int numSamples, int delay)
+{
+    int kept = 0;
+    for (int k = 0; k < noteOnCount; ++k)
+        if (noteOnAt[k] >= noteBlockSize) noteOnAt[kept++] = noteOnAt[k] - noteBlockSize;
+    noteOnCount = midiTriggerOn() ? kept : 0;
+    noteBlockSize = numSamples;
+    if (! midiTriggerOn()) return;
+    int last = -1;
+    for (const auto m : midi)
+    {
+        if (m.numBytes < 3 || (m.data[0] & 0xf0) != 0x90 || m.data[2] == 0) continue;   // velocity 0 is a note-off
+        const int at = juce::jlimit(0, juce::jmax(0, numSamples - 1), m.samplePosition) + juce::jmax(0, delay);
+        if (at == last) continue;                                                       // a chord is one hit
+        if (noteOnCount < maxNoteOns) noteOnAt[noteOnCount++] = at;
+        last = at;
+    }
+    std::sort(noteOnAt, noteOnAt + noteOnCount);
 }
 
 // Where did the kick that was just found really begin? Looks back up to 25 ms in the raw sidechain for the last stretch of near-silence
@@ -1261,6 +1290,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
     live.slopeHigh = juce::jlimit(0, numSlopes - 1, (int) readParam(pSlopeHigh, 2.f));
     live.pre = live.linear() ? 0 : adaptReq > 0 ? adaptReq : preReq;
     live.adapt = live.linear() ? 0 : adaptReq;
+    // MIDI trigger: notes start the curve when the trigger would hear the same moment in the sidechain
+    collectNoteOns(midi, numSamples, applied.linear() ? linCrossover.latency() - preReq : applied.adapt > 0 ? applied.adapt - preReq : 0);
     if (!structureInit) { applied = live; structureInit = true; }
 
     // While fully dry the path is inaudible, so switches can happen at once.
@@ -1469,8 +1500,8 @@ void FreeLfoProcessor::processActive(juce::AudioBuffer<float>& buffer, juce::Mid
             spectraLength = juce::roundToInt(readParam(pSpectraLen, 150.f) * 0.001 * sr);
         }
 
-        if (applied.multiband && applied.engine == engineDynamicEq) processMultiband<true>(view, h, scAt, scChannels);
-        else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels, applied.linear());
+        if (applied.multiband && applied.engine == engineDynamicEq) processMultiband<true>(view, h, scAt, scChannels, pos);
+        else if (applied.multiband) processMultiband<false>(view, h, scAt, scChannels, pos, applied.linear());
         else processSingle(view, h, midi, pos, scAt, scChannels);
 
         if (drawSpectral) foldTrace(spectraTrace, seg, spectraShown, nullptr, spectraLastBin, applied.multiband, applied.three);
@@ -1656,7 +1687,9 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
         }
         return -1;
     };
-    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain starts the curve (then MIDI retrigger stands aside)
+    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain or a MIDI note starts the curve (then MIDI retrigger stands aside)
+    int noteCursor = 0;
+    int noteHitAt = trigOn ? noteOnFrom(noteCursor, midiOffset, midiOffset + numSamples) : -1;   // absolute position in the block
     int retrigAt = (pRetrigger->load() > 0.5f && !syncMode && !trigOn) ? nextNoteOn(-1) : -1;
     int lastRetrig = -1;
 
@@ -1717,7 +1750,16 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             bool resting = false;
             if (trigOn)
             {
-                if (trigSample(trigSrc, scChannels, start + i)) { trigPos[0] = juce::jmin(trigEnd, (double) trigBackdate * inc); trigFast[0] = trigFastLen; }
+                bool hit = trigUsesSc && trigSample(trigSrc, scChannels, start + i);
+                if (noteHitAt >= 0 && noteHitAt - midiOffset == start + i)
+                {
+                    if (! hit) trigBackdate = (int) (0.0003 * sr);   // a note has no attack to date: just the quick duck's lag
+                    hit = true;
+                    trigHits.fetch_add(1, std::memory_order_relaxed);
+                    ++noteCursor;
+                    noteHitAt = noteOnFrom(noteCursor, midiOffset, midiOffset + numSamples);
+                }
+                if (hit) { trigPos[0] = juce::jmin(trigEnd, (double) trigBackdate * inc); trigFast[0] = trigFastLen; }
                 resting = trigPos[0] >= trigEnd;
                 p = fract(offset + std::min(trigPos[0], trigEnd));
             }
@@ -1828,7 +1870,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
             juce::FloatVectorOperations::multiply(mainBuf.getWritePointer(ch) + start, gain, n);
     }
     singleDeclick = declickLeft;
-    if (trigOn) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
+    if (trigUsesSc) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
     uiResting[0].store(trigOn && trigPos[0] >= trigEnd, std::memory_order_relaxed);
 
     // free-running phase (fallback when the host isn't playing, and the Hz-mode oscillator)
@@ -1849,7 +1891,7 @@ void FreeLfoProcessor::processSingle(juce::AudioBuffer<float>& mainBuf, const Ho
 // curve and its own LFO rate, then add the bands back together.
 // ---------------------------------------------------------------------------------------------
 template <bool useDynamicEq>
-void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& h, const float* const* scData, int scChannels, bool linear)
+void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const HostInfo& h, const float* const* scData, int scChannels, int midiOffset, bool linear)
 {
     const int n = buf.getNumSamples();
     if (n == 0) return;
@@ -1904,7 +1946,9 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     const float declickCoef = std::exp(-1.f / (0.003f * (float) sr));
     const int declickLen = (int) (0.016 * sr);
     const bool anyHost = h.playing && h.havePpq;
-    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain starts every band's curve (see processSingle)
+    const bool trigOn = trigBegin(scChannels);   // a kick in the sidechain or a MIDI note starts every band's curve (see processSingle)
+    int noteCursor = 0;
+    int noteHitAt = trigOn ? noteOnFrom(noteCursor, midiOffset, midiOffset + n) : -1;
     const int trigFastLen = (int) (0.005 * sr);
     const float trigFastCoef = std::exp(-1.f / (0.0003f * (float) sr));
     double trigEnd[3];
@@ -1964,7 +2008,15 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     for (int s = 0; s < n; ++s)
     {
         if (++glideProgress == glideStep) { glideProgress = 0; glide(); }
-        const bool hit = trigOn && trigSample(trigSrc, scChannels, s);
+        bool hit = trigOn && trigUsesSc && trigSample(trigSrc, scChannels, s);
+        if (noteHitAt >= 0 && noteHitAt - midiOffset == s)
+        {
+            if (! hit) trigBackdate = (int) (0.0003 * sr);
+            hit = true;
+            trigHits.fetch_add(1, std::memory_order_relaxed);
+            ++noteCursor;
+            noteHitAt = noteOnFrom(noteCursor, midiOffset, midiOffset + n);
+        }
         float g[3] = { 0.f, 0.f, 0.f };
         int bin[3] = { 0, 0, 0 };
         for (int b = 0; b < 3; ++b)
@@ -2095,7 +2147,7 @@ void FreeLfoProcessor::processMultiband(juce::AudioBuffer<float>& buf, const Hos
     }
     kickWritten.store(kickPos, std::memory_order_release);
     if (bad) { crossover.reset(); dynEq.reset(); linCrossover.reset(); }
-    if (trigOn) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
+    if (trigUsesSc) trigLevel.store((float) trigDet.level(), std::memory_order_relaxed);
     for (int b = 0; b < 3; ++b) uiResting[b + 1].store(trigOn && trigPos[b + 1] >= trigEnd[b], std::memory_order_relaxed);
 
     for (int b = 0; b < 3; ++b)
@@ -2147,7 +2199,7 @@ void FreeLfoProcessor::setStateInformation(const void* data, int size)
         {
             // settings added after a project was saved are missing from it: they mean their default, not "leave as it is"
             juce::StringArray missing;
-            for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "ringLen", "ringSens", "adaptive", "spectraAmt", "spectraLen", "trigFull" })
+            for (const char* id : { "gainL", "gainM", "gainH", "polarity", "alignMs", "ringAmt", "ringSmooth", "ringLen", "ringSens", "adaptive", "spectraAmt", "spectraLen", "trigFull", "midiTrig" })
                 if (! state.getChildWithProperty("id", id).isValid()) missing.add(id);
             apvts.replaceState(state);
             for (const auto& id : missing)

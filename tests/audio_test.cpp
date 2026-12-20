@@ -1233,6 +1233,98 @@ static void testLiveLink()
 }
 
 // ---------------------------------------------------------------------------------------------
+// 9c. MIDI trigger: every note-on starts the curve, once, in any mode
+// ---------------------------------------------------------------------------------------------
+static void testMidiTrigger()
+{
+    section("9c. MIDI trigger");
+    struct Mode { const char* name; bool hz, mb; float engine; };
+    auto rigFor = [](const Mode& m, bool trigger = true) {
+        auto r = std::make_unique<Rig>(48000.0, 4096);
+        r->param("mode", m.hz ? 1.f : 0.f); r->param("hz", 4.f); r->param("smooth", 0.f); r->param("trigPre", 0.f);
+        r->param("mb", m.mb ? 1.f : 0.f); r->param("mbEngine", m.engine);
+        r->param("midiTrig", trigger ? 1.f : 0.f);
+        Envelope duck; duck.points = { { 0.f, 1.f }, { 0.05f, 0.f }, { 0.6f, 1.f }, { 1.f, 1.f } };   // up at both ends, down just after the start
+        r->allCurves(duck);
+        return r;
+    };
+    // notes: (position, message)
+    using Note = std::pair<int, juce::MidiMessage>;
+    auto renderWith = [&](const Mode& m, int blockSize, const std::vector<Note>& notes, size_t length = 30000, bool playing = true, bool trigger = true) {
+        auto r = rigFor(m, trigger);
+        r->host.playing = playing;
+        return r->render(dc(length, 1.f), std::vector<int> { blockSize }, {}, [&](juce::MidiBuffer& mb, int block) {
+            for (const auto& n : notes)
+                if (n.first / blockSize == block) mb.addEvent(n.second, n.first % blockSize);
+        })[0];
+    };
+    const auto on = [](int at) { return Note { at, juce::MidiMessage::noteOn(1, 36, (juce::uint8) 100) }; };
+
+    for (const Mode& m : { Mode { "Sync", false, false, 0.f }, Mode { "Hz", true, false, 0.f }, Mode { "Multiband", false, true, 0.f },
+                           Mode { "Multiband Dynamic EQ", false, true, 1.f } })
+    {
+        const auto none = renderWith(m, 512, {});
+        float calm = 0.f;
+        for (size_t i = 4000; i < none.size(); ++i) calm = std::max(calm, std::fabs(none[i] - 1.f));
+        check(calm < 0.02f, fmt("%s: with no notes the curve rests at full level", m.name), fmt("largest deviation %.4f", calm));
+
+        const auto one = renderWith(m, 512, { on(9000) });
+        float before = 0.f, low = 1.f;
+        size_t lowAt = 0;
+        for (size_t i = 4000; i < 8990; ++i) before = std::max(before, std::fabs(one[i] - 1.f));
+        for (size_t i = 9000; i < 9000 + 4800; ++i) if (one[i] < low) { low = one[i]; lowAt = i; }
+        check(before < 0.02f && low < 0.2f, fmt("%s: a note starts the curve", m.name), fmt("before the note off by %.3f, then down to %.3f at %zu", before, low, lowAt));
+        check(std::fabs(one.back() - 1.f) < 0.02f, fmt("%s: the curve plays once and rests", m.name), fmt("last sample %.3f", one.back()));
+
+        const auto a = renderWith(m, 64, { on(6244), on(9000), on(9300) });
+        float worst = 0.f;
+        for (int blockSize : { 512, 4096 })
+        {
+            const auto b = renderWith(m, blockSize, { on(6244), on(9000), on(9300) });
+            worst = std::max(worst, maxDiff(a, b));
+        }
+        check(worst < 1e-4f, fmt("%s: several notes per block, any block size gives the same result", m.name), fmt("largest difference %.5f", worst));
+
+        const auto chord = renderWith(m, 512, { on(9000), Note { 9000, juce::MidiMessage::noteOn(1, 40, (juce::uint8) 90) } });
+        check(maxDiff(chord, one) < 1e-6f, fmt("%s: a chord is one hit", m.name));
+
+        const auto off = renderWith(m, 512, { Note { 9000, juce::MidiMessage::noteOff(1, 36) }, Note { 9100, juce::MidiMessage::noteOn(1, 36, (juce::uint8) 0) } });
+        float offWorst = 0.f;
+        for (size_t i = 4000; i < off.size(); ++i) offWorst = std::max(offWorst, std::fabs(off[i] - 1.f));
+        check(offWorst < 0.02f, fmt("%s: note-offs do nothing", m.name));
+
+        const auto stopped = renderWith(m, 512, { on(9000) }, 30000, false);
+        check(maxDiff(stopped, one) < 1e-6f, fmt("%s: it works with the transport stopped", m.name));
+
+        const auto switchedOff = renderWith(m, 512, { on(9000) }, 30000, true, false);
+        float offDip = 0.f;
+        for (size_t i = 4000; i < switchedOff.size(); ++i) offDip = std::max(offDip, std::fabs(switchedOff[i] - 1.f));
+        check(offDip > 0.2f, fmt("%s: with the switch off notes change nothing", m.name));
+    }
+    {
+        Rig r(48000.0, 512);
+        check(r.p.getLatencySamples() == 0, "MIDI trigger off: no latency");
+        r.param("midiTrig", 1.f);
+        r.p.updateLatency();
+        check(r.p.getLatencySamples() == (int) std::lround(0.003 * 48000.0), "MIDI trigger on: the 3 ms Pre-duck, told to the DAW", fmt("%d samples", r.p.getLatencySamples()));
+        r.param("trigPre", 0.f);
+        r.p.updateLatency();
+        check(r.p.getLatencySamples() == 0, "MIDI trigger with Pre-duck 0: no latency");
+    }
+    {
+        // Linear phase: the audio comes out late, so the curve starts late with it (here a pre-duck of 0)
+        Mode lin { "Linear phase", false, true, 2.f };
+        const auto a = renderWith(lin, 64, { on(9000) }, 40000);
+        const auto b = renderWith(lin, 4096, { on(9000) }, 40000);
+        const auto none = renderWith(lin, 512, {}, 40000);
+        size_t first = 0;
+        for (size_t i = 6000; i < a.size(); ++i) if (a[i] < 0.8f * none[i]) { first = i; break; }
+        check(maxDiff(a, b) < 1e-4f, "Linear phase: block size does not change a MIDI-triggered curve");
+        check(first > 9000 + 1000, "Linear phase: the curve starts with the delayed audio, not the note", fmt("first dip at %zu", first));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // 9. Timing at 130 bpm
 // ---------------------------------------------------------------------------------------------
 static void testTiming()
@@ -3932,6 +4024,7 @@ int main()
     testFuzz();
     testTiming();
     testLiveLink();
+    testMidiTrigger();
     testModeSwitchMatch();
     testSidechainBus();
     testPreDuckDefault();

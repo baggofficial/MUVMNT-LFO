@@ -192,7 +192,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     };
     addAndMakeVisible(triggerBtn);
     triggerBtn.setTooltip("Sidechain trigger: a kick in the sidechain starts the curve");
-    triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+    triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f || proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
     triggerBtn.onClick = [this] {
         if (triggerPopup != nullptr) { triggerPopup.reset(); return; }
         juce::Component::SafePointer<FreeLfoEditor> safe(this);

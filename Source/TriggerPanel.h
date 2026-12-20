@@ -118,11 +118,11 @@ private:
 class TriggerPanel : public juce::Component, private juce::Timer
 {
 public:
-    static constexpr int width = 272, height = 292;
+    static constexpr int width = 272, height = 328;
 
     TriggerPanel(FreeLfoProcessor& p, juce::LookAndFeel& laf)
         : proc(p), onKey("Sidechain trigger", 0.f, false), threshold(p, "trigThresh", true, false), hold(p, "trigHold", false, false),
-          pre(p, "trigPre", false, false), autoPre("Auto pre-duck", 0.f, false), fullKey("Full band", 0.f, false)
+          pre(p, "trigPre", false, false), autoPre("Auto pre-duck", 0.f, false), fullKey("Full band", 0.f, false), midiKey("MIDI trigger", 0.f, false)
     {
         setLookAndFeel(&laf);
         setSize(width, height);
@@ -133,6 +133,7 @@ public:
         addAndMakeVisible(pre);
         addAndMakeVisible(autoPre);
         addAndMakeVisible(fullKey);
+        addAndMakeVisible(midiKey);
         autoPre.setTooltip("Sets Pre-duck from the kicks it has heard: how late the plugin finds them, plus 2.5 ms for the duck itself. "
                            "With that, the whole start of every kick is clear of the sound.");
         fullKey.setTooltip("The trigger listens to the whole signal, not just the part below 150 Hz. Use it when the sidechain is the kick alone "
@@ -152,6 +153,14 @@ public:
             }
         };        pre.setTooltip("Pre-duck: start the curve this long BEFORE the kick is heard, so the sound dips just before it. "
                        "The audio is delayed by this much (your DAW is told, so other tracks stay in time). Free in Linear phase, and with Adaptive on (which also makes it work in Sync mode without the trigger).");
+        midiKey.setTooltip("Every MIDI note-on starts the curve, in Sync, Hz and Multiband. It plays once, then waits for the next note. "
+                           "Send the ghost notes (or the kick pattern) to this track's MIDI input. Works with or without the sidechain trigger; Pre-duck applies to both.");
+        midiKey.onClick = [this] {
+            if (auto* prm = proc.apvts.getParameter("midiTrig"))
+            {
+                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.f : 1.f); prm->endChangeGesture();
+            }
+        };
         onKey.setTooltip("A kick in the sidechain starts the curve. It plays once, then waits for the next kick.");
         onKey.onClick = [this] {
             if (onParam == nullptr) return;
@@ -167,6 +176,8 @@ public:
     {
         auto r = getLocalBounds().reduced(12, 12);
         onKey.setBounds(r.removeFromTop(24).removeFromLeft(168));
+        r.removeFromTop(8);
+        midiKey.setBounds(r.removeFromTop(24).removeFromLeft(168));
         r.removeFromTop(12);
         thresholdCaption = r.removeFromTop(14);
         threshold.setBounds(r.removeFromTop(16));
@@ -229,15 +240,20 @@ public:
         }
         g.setFont(fonts::cond(13.f));
         const bool connected = proc.sidechainActive.load(std::memory_order_relaxed);
-        const bool on = proc.apvts.getRawParameterValue("trigger")->load() > 0.5f;
+        const bool scTrig = proc.apvts.getRawParameterValue("trigger")->load() > 0.5f;
+        const bool midiTrig = proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f;
+        const bool on = scTrig || midiTrig;
         const bool adaptive = proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f;
         const bool linear = proc.apvts.getRawParameterValue("mb")->load() > 0.5f && juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == 2;
-        juce::String note = on ? "Each kick starts the curve; it plays once." : "Off. Set the threshold against your kick, then switch on.";
+        juce::String note = midiTrig && scTrig ? "Each kick and each MIDI note starts the curve; it plays once."
+                          : midiTrig ? "Each MIDI note starts the curve; it plays once."
+                          : scTrig ? "Each kick starts the curve; it plays once." : "Off. Set the threshold against your kick, then switch on.";
         if (on && preMs >= 0.05f)
             note = "The curve starts " + juce::String(preMs, 1) + " ms before the kick. "
                    + (linear ? "No added latency: Linear phase is late already." : adaptive ? "No added latency: Adaptive is late already." : "Adds " + juce::String(preMs, 1) + " ms of latency, which your DAW is told about.");
-        if (! connected) note = "No sidechain connected: the curve keeps running as usual.";
-        g.setColour(! connected ? theme::amber : theme::sub);
+        const bool noSidechain = ! connected && (scTrig || ! midiTrig);
+        if (noSidechain) note = midiTrig ? "No sidechain connected: only MIDI notes start the curve." : "No sidechain connected: the curve keeps running as usual.";
+        g.setColour(noSidechain && ! midiTrig ? theme::amber : theme::sub);
         g.drawFittedText(note, statusRow, juce::Justification::topLeft, 2, 1.f);
     }
 
@@ -245,6 +261,7 @@ private:
     void timerCallback() override
     {
         onKey.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
+        midiKey.setLit(proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
         fullKey.setLit(proc.apvts.getRawParameterValue("trigFull")->load() > 0.5f);
         const auto hits = proc.trigHits.load(std::memory_order_relaxed);
         if (hits != seenHits) { seenHits = hits; flash = 1.f; }
@@ -258,7 +275,7 @@ private:
     FreeLfoProcessor& proc;
     TriggerKey onKey;
     TriggerBar threshold, hold, pre;
-    TriggerKey autoPre, fullKey;
+    TriggerKey autoPre, fullKey, midiKey;
     juce::RangedAudioParameter* onParam = nullptr;
     juce::Rectangle<int> thresholdCaption, holdCaption, preCaption, lagRow, statusRow;
     juce::Rectangle<float> hitLamp;

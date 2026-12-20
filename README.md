@@ -24,7 +24,7 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 
 - [**Full Band and Multiband**](#which-mode-should-i-use) — One curve for the whole signal or separate curves for two or three frequency bands.
 - [**Sync, Hz and MIDI**](#timing-and-midi) — Tempo sync, free-running modulation and MIDI retrigger in Full Band Hz mode.
-- [**Audio trigger**](#sidechain-trigger) — Follows off-grid kicks, with optional Pre-duck to clear the attack.
+- [**Audio and MIDI trigger**](#sidechain-trigger) — Follows off-grid kicks or MIDI notes, with optional Pre-duck to clear the attack.
 - [**Auto Curve**](#auto-curve) — Builds editable curves from your kick and bass. [Maximize](#maximize-full-band) accounts for peaks and cancellation.
 - [**Phase alignment**](#align) — Matches bass timing and polarity to the kick, once or on every hit.
 - [**Spectral duck and Ring mod**](#kick-fx) — Cuts competing frequencies from 30 to 400 Hz or modulates gain with the kick waveform.
@@ -161,6 +161,10 @@ The detector adds no latency. By default it listens mainly below 150 Hz, so hats
 **Keeping the attack clear.** Detection takes time, especially with a soft attack. The plugin looks back up to 25 ms to estimate when each kick started. **Auto pre-duck** adds 2.5 ms to the measured lag so the sound can duck before the kick reaches the output. The quick dip holds for 5 ms, even with a long **Smooth** setting. With Pre-duck off, some of the sound can still overlap the attack.
 
 A pinned point follows Pre-duck and the cycle length even with the editor closed. Check the gold waveform against the KICK line on layered kicks. A gap of more than about 6 ms between the click and the body can throw off the estimate.
+
+### MIDI trigger
+
+Switch on **MIDI trigger** in the same panel to start the curve from MIDI notes instead of, or as well as, a kick. Every note-on starts the curve once, in Sync, Hz and Multiband, and then it waits for the next note. Use it for ghost notes or a kick pattern that doesn't line up with the grid. Send the notes to the track's MIDI input. A chord counts as one hit and note-offs are ignored. It uses the same Pre-duck as the sidechain trigger (3 ms by default, and the only latency it adds). The older **MIDI retrigger** (Full Band Hz mode) keeps looping instead of playing once, and stands aside while a trigger is on.
 
 ### Align
 
@@ -486,7 +490,7 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 ## Known limitations
 
 - **Tested by hand primarily in FL Studio on Windows 10,** and a bit in FL Studio on an Apple Silicon Mac. Intel Macs and other DAWs (such as Ableton, Reaper and Bitwig) have not been tried by hand.
-- **The sidechain trigger is basic.** It finds kicks by level (the part below about 150 Hz), so it needs a sidechain with the kick in it, and a threshold that suits it. Very quiet or very slow-attack kicks are found late, and kicks closer together than the hold-off count as one. It doesn't look at MIDI ghost notes yet.
+- **The sidechain trigger is basic.** It finds kicks by level (the part below about 150 Hz), so it needs a sidechain with the kick in it, and a threshold that suits it. Very quiet or very slow-attack kicks are found late, and kicks closer together than the hold-off count as one. MIDI notes can start the curve too (see [MIDI trigger](#midi-trigger)), but every note counts: there is no note range or channel filter yet.
 - **Auto Curve only knows recent audio** (one cycle of the kick, four of your sound for Detailed and Maximize), and Simple only handles one fading hit per cycle. Maximize works in Full Band only.
 - **The hatching is a guide.** The gold overlap doesn't compare frequencies in Full Band or how loud the two are in your mix, and gets patchier with low notes at very short cycles. The red marker looks at the whole signal as mono, at the plugin: it can miss cancellation at one frequency that louder sound covers, or in stereo, and can't see later changes in your mix. Trust your ears.
 - **Structural switches dip the audio** for about 8 ms: tab, Multiband type, band count and slopes.
@@ -495,7 +499,7 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 
 ### Planned
 
-Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [triggering the curve from ghost notes](https://github.com/baggofficial/MUVMNT-LFO/issues/1) (audio triggering is built in), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
+Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [choosing which MIDI notes trigger the curve](https://github.com/baggofficial/MUVMNT-LFO/issues/1) (audio and MIDI triggering are built in), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
 
 ## Engineering and design decisions
 
@@ -545,6 +549,7 @@ Full Band adds no latency by default. Turning on the Trigger adds its Pre-duck (
 - **Curve:** cubic bezier segments (plus an optional exponential bend for Simple mode), baked into a 2048-entry table on each edit. The audio thread uses a try-lock and never waits. If a pinned point moves, it recalculates table entries as playback reaches them.
 - **Timing:** in Sync, the phase comes from the host's song position, so it is sample-accurate and survives jumps. In Hz mode, or with the transport stopped, it runs freely.
 - **Sidechain trigger:** the sidechain is summed to mono, low-passed at 150 Hz by default (one pole), rectified, and followed by an envelope that rises at once and falls over 20 ms. A hit is the sample where it is above the threshold and has risen to twice its recent low point, so a kick on the tail of the one before still counts. After a hit it waits for the hold-off and for the level to fall below half of that kick's peak. It runs per sample inside the existing gain loop (about a dozen operations a sample), so a hit lands on its exact sample whatever the block size, and there is no look-ahead. A hit restarts each curve's own phase; the curve plays to its end (or to the point before a closing drop) and then holds. Pre-duck delays the audio through a ring buffer (and the dry sound, so bypass stays in time); in Linear phase the trigger listens to the sidechain delayed by the Linear phase latency minus the pre-duck instead.
+- **MIDI trigger (`midiTrig`, appended parameter):** `trigBegin` returns true when the sidechain trigger works or `midiTrig` is on, so every trigger path (rest at full level, play once, Pre-duck, kick-line pins, Auto Curve's `forTrigger`) is shared. `collectNoteOns` (in `processActive`) lists the block's note-on positions from the raw bytes (one per sample, max 512, note-offs and velocity 0 ignored) and keeps notes that fall after the block for the next one, delayed by the same amount the trigger's sidechain is: Linear phase latency minus Pre-duck, or Adaptive's look-ahead minus Pre-duck, else 0. `processSingle` and `processMultiband` take `midiOffset` and fire a hit at that sample (backdate 0.3 ms, the quick duck's lag). MIDI retrigger (Hz) stands aside while any trigger is on. Pre-duck (3 ms default) applies whenever either trigger is on. Tests: section 9c of `LfoAudioTest`. Not decided: a note range or channel filter (issue 1).
 - **Crossover:** Linkwitz-Riley filters from cascaded double-precision Butterworth biquads (first-order at 6 dB). With three bands, the low band passes through an allpass copy of the upper split to keep the sum flat.
 - **Linear phase:** one symmetric FIR low-pass per split with the Linkwitz-Riley magnitude (1 / (1 + (f/fc)^n)) and no phase shift, about 4,100 taps (Kaiser window) at 48 kHz. Low = LP1, mid = LP2 − LP1, high = input − LP2, so the bands sum to the input exactly. Runs as uniformly partitioned FFT convolution in 256-sample blocks (both channels in one complex FFT); moving a split designs new filters and crossfades to them over one block.
 - **Dynamic EQ:** one 2nd-order state-variable filter per split. Band gains only change how filter outputs mix with the input, so they can move every sample without destabilising anything. In tests, no gain combination boosts a tone by more than 0.01 dB.
@@ -560,7 +565,7 @@ Everything runs offline, without a DAW or sound card. A small **fake DAW** feeds
 
 | Program | What it checks | How to run |
 |---|---|---|
-| `LfoAudioTest` | **632 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain trigger, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
+| `LfoAudioTest` | **686 audio checks** covering null and silence, level in against level out, distortion and latency measurements, all three Multiband types, clicks on 29 kinds of change, block sizes, stability, bad input, fuzzing, timing, MIDI, sidechain, the sidechain and MIDI triggers, Align, Ring mod, Spectral duck and Adaptive (also at 44.1 to 192 kHz and odd block sizes, and in saved projects), kick attacks with Spectral duck, pinned points with the editor closed, split automation across block sizes, bypass with delays, gain, polarity, clipper, meters, Auto Curve (including Maximize), the held graph and mix-check views, saving and loading (including damaged data), real-time safety and CPU worst cases | `build/LfoAudioTest_artefacts/Release/LfoAudioTest` |
 | `tests/envelope_test.cpp` | The curve model, presets, Auto Curve fitter, overlap marker and saved-text check | `clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest` |
 | `tests/crossover_test.cpp` | Crossover maths for all slopes, mixed slopes and drawn responses | `clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest` |
 | `LfoMonkey` | Random UI actions, automation and project loads while audio runs on another thread. Most useful with sanitizers | `build/LfoMonkey_artefacts/Release/LfoMonkey [seed] [actions]` |
