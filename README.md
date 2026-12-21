@@ -12,13 +12,13 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 
 ## Download
 
-### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.11-beta/MUVMNT-LFO-v0.1.11-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.11-beta/MUVMNT-LFO-v0.1.11-beta-macos-vst3.zip)
+### [Download for Windows](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.12-beta/MUVMNT-LFO-v0.1.12-beta-windows-vst3.zip) &nbsp;·&nbsp; [Download for macOS](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.12-beta/MUVMNT-LFO-v0.1.12-beta-macos-vst3.zip)
 
-**0.1.11 beta** · [Installation](#install) · [FL Studio setup](#sidechain-your-kick-fl-studio) · [User guide](#using-it) · [Release notes](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.11-beta) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
+**0.1.12 beta** · [Installation](#install) · [FL Studio setup](#sidechain-your-kick-fl-studio) · [User guide](#using-it) · [Release notes](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.12-beta) · [Other versions](https://github.com/baggofficial/MUVMNT-LFO/releases)
 
 ![Full Band with a blue point selected on the rising curve over the grey input and pitch-coloured output](docs/images/single-dark.png)
 
-**New in 0.1.11** — An optional [Ableton Live companion](#ableton-live-sync-companion-development-build) keeps tempo-synced ducking on time after plug-ins with lookahead, and now links itself with no setup. Other hosts, audio processing and latency are unchanged.
+**New in 0.1.12** — A [MIDI trigger](#midi-trigger) lets MIDI notes start the curve, in Sync, Hz and Multiband. Audio processing and latency are unchanged unless you switch it on.
 
 ## Features
 
@@ -59,14 +59,14 @@ MUVMNT LFO is a free, open-source VST3 for sidechaining and rhythmic volume shap
 ## Install
 
 **Windows (VST3, 64-bit)**
-1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.11-beta/MUVMNT-LFO-v0.1.11-beta-windows-vst3.zip) and unzip it.
+1. [Download the Windows file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.12-beta/MUVMNT-LFO-v0.1.12-beta-windows-vst3.zip) and unzip it.
 2. Copy the `MUVMNT LFO.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 3. Rescan plugins in your DAW.
 
 **macOS (VST3, macOS 11 or newer, Apple Silicon and Intel)**
 
 The Mac version passes the automated tests, but has only been **tried a bit by hand**: in FL Studio on an Apple Silicon Mac.
-1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.11-beta/MUVMNT-LFO-v0.1.11-beta-macos-vst3.zip) and unzip it.
+1. [Download the macOS file](https://github.com/baggofficial/MUVMNT-LFO/releases/download/v0.1.12-beta/MUVMNT-LFO-v0.1.12-beta-macos-vst3.zip) and unzip it.
 2. Copy `MUVMNT LFO.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (in Finder: **Go > Go to Folder**).
 3. Apple has not notarised the build, so macOS is likely to block it. If you trust the download, remove the block in Terminal:
    ```bash
@@ -79,7 +79,7 @@ Logic Pro and GarageBand can't load it, because they need Audio Units. AU, AAX a
 
 ## Sidechain your kick (FL Studio)
 
-The walkthrough shows an earlier version of the editor. The routing steps are the same in 0.1.11.
+The walkthrough shows an earlier version of the editor. The routing steps are the same in 0.1.12.
 
 ![Routing the kick to MUVMNT LFO in FL Studio and checking for the gold kick waveform during playback](docs/images/sidechain-setup-fl-studio.webp)
 
@@ -94,7 +94,7 @@ By default the sidechain only shows your kick and feeds **Auto Curve**, and the 
 
 ### Ableton Live Sync companion (development build)
 
-Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9 that corrects this. **It needs a MUVMNT LFO build that includes the link (this development version).** Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.11-beta) or build it with `python3 MaxForLive/build.py`.
+Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9 that corrects this. **It needs a MUVMNT LFO build that includes the link (this development version).** Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.12-beta) or build it with `python3 MaxForLive/build.py`.
 
 1. Keep Delay Compensation on. Drop one copy of the Max device on Main. That's all: there's nothing to configure or click, and new MUVMNT LFO instances are picked up by themselves.
 2. The device shows how many instances are linked. Linking happens while Live is stopped, so stop playback after adding an instance and give it a few seconds. Don't change the chain during an export.
@@ -165,6 +165,12 @@ A pinned point follows Pre-duck and the cycle length even with the editor closed
 ### MIDI trigger
 
 Switch on **MIDI trigger** in the same panel to start the curve from MIDI notes instead of, or as well as, a kick. Every note-on starts the curve once, in Sync, Hz and Multiband, and then it waits for the next note. Use it for ghost notes or a kick pattern that doesn't line up with the grid. Send the notes to the track's MIDI input. A chord counts as one hit and note-offs are ignored. It uses the same Pre-duck as the sidechain trigger (3 ms by default, and the only latency it adds). The older **MIDI retrigger** (Full Band Hz mode) keeps looping instead of playing once, and stands aside while a trigger is on.
+
+**In FL Studio**, MIDI doesn't reach an effect plugin by default, so send it through a port:
+
+1. **Make the notes.** In the Channel Rack, add a **MIDI Out** channel (the + button, then MIDI Out). In its settings, set **Port** to a number, for example 1. Draw your ghost notes for it in the Piano Roll. The pitch doesn't matter, because every note-on counts.
+2. **Let the plugin listen.** Open MUVMNT LFO in the Mixer insert. Click the small gear or arrow icon at the top left of the plugin window, which opens FL's plugin wrapper settings. Go to the **MIDI** tab and set **Input port** to the same number as the MIDI Out channel.
+3. **Switch it on.** In the plugin, click **MIDI trigger** in the Trigger panel. Press play. The curve should fire on each note and rest at full level in between.
 
 ### Align
 
@@ -482,7 +488,7 @@ python3 tests/make_report.py out docs/images/measurements
 
 Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps to include:
 
-- the version you have, such as `v0.1.11-beta` (the name of the release you downloaded it from)
+- the version you have, such as `v0.1.12-beta` (the name of the release you downloaded it from)
 - your DAW and its version, and Windows or macOS
 - what you did, what you expected and what happened instead
 - a screenshot of the plugin, if it's about what you see
