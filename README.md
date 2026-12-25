@@ -126,7 +126,7 @@ Open an [issue](https://github.com/baggofficial/MUVMNT-LFO/issues/new). It helps
 
 ### Planned
 
-Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [choosing which MIDI notes trigger the curve](https://github.com/baggofficial/MUVMNT-LFO/issues/1) (audio and MIDI triggering are built in), [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
+Ideas and plans live in [Issues](https://github.com/baggofficial/MUVMNT-LFO/issues): [saving and loading whole setups as presets](https://github.com/baggofficial/MUVMNT-LFO/issues/2), [calmer clipping lines in Multiband](https://github.com/baggofficial/MUVMNT-LFO/issues/3) and [swing in Sync mode](https://github.com/baggofficial/MUVMNT-LFO/issues/4).
 
 ## For developers
 
