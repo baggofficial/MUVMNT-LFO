@@ -69,7 +69,7 @@ float EnvelopeEditor::markerX() const
     if (! proc.preAvailable()) return -1.f;   // the trigger is on, or Adaptive is (its look-ahead makes the pre-duck work in Sync too)
     const double cycle = cycleSecs();
     if (! (cycle > 1e-4)) return -1.f;
-    const double ms = proc.apvts.getRawParameterValue("trigPre")->load();
+    const double ms = proc.value("trigPre");
     return (float) juce::jlimit(0.0, 1.0, ms * 0.001 / cycle);
 }
 
@@ -305,7 +305,7 @@ bool EnvelopeEditor::rainbowFill(float alpha, juce::FillType& out) const
 std::array<juce::String, 4> EnvelopeEditor::positionLabels() const
 {
     std::array<juce::String, 4> out;
-    auto value = [this](const juce::String& id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    auto value = [this](const juce::String& id) { return proc.value(id); };
     juce::String suffix; // which rate drives this curve: its own, or in a linked Multiband the mid (2 bands: low) band's
     if (slot > 0)
     {
@@ -384,7 +384,7 @@ void EnvelopeEditor::renderGrid(juce::Graphics& g)
 void EnvelopeEditor::drawWaveforms(juce::Graphics& g)
 {
     constexpr float outputStrength = 0.82f; // clearly visible, but behind the curve you edit
-    const float waveOpacity = proc.apvts.getRawParameterValue("waveOpacity")->load();
+    const float waveOpacity = proc.value("waveOpacity");
     if (waveOpacity < 0.01f) return;
     const bool wantCombined = proc.showCombined.load(std::memory_order_relaxed);
     if (wantCombined && proc.sidechainActive.load())
@@ -521,7 +521,7 @@ void EnvelopeEditor::drawCombined(juce::Graphics& g, float opacity)
 void EnvelopeEditor::drawOverEdges(juce::Graphics& g)
 {
     if (! proc.showCombined.load(std::memory_order_relaxed) || ! proc.sidechainActive.load()
-        || proc.apvts.getRawParameterValue("waveOpacity")->load() < 0.01f)
+        || proc.value("waveOpacity") < 0.01f)
         return;
     constexpr int bins = FreeLfoProcessor::waveBins;
     const float top = toScreen(0.f, 1.f).y, bottom = toScreen(0.f, 0.f).y;
@@ -635,7 +635,7 @@ void EnvelopeEditor::renderCurveLayer(juce::Graphics& g)
     // The other bands' curves, faint and without points, so it's clear only one band is edited at a time
     if (slot > 0)
     {
-        const bool three = proc.apvts.getRawParameterValue("mbBands")->load() > 0.5f;
+        const bool three = proc.isOn("mbBands");
         for (int other = 1; other <= 3; ++other)
         {
             if (other == slot || (other == 2 && !three)) continue;
@@ -792,15 +792,15 @@ size_t EnvelopeEditor::computeKey() const
     mix(paramValue(1));
     mix(paramValue(2));
     mix((float) cycleSecs());
-    mix(proc.apvts.getRawParameterValue("waveOpacity")->load());
+    mix(proc.value("waveOpacity"));
     mix((float) theme::version);
     mix((float) selected); mix((float) dragKind); mix((float) dragSeg); mix(controlsHidden ? 1.f : 0.f);
     if (slot > 0)
     {
         for (const char* id : { "xLow", "xHigh", "slopeLow", "slopeHigh", "mbEngine" })
-            mix(proc.apvts.getRawParameterValue(id)->load());
+            mix(proc.value(id));
         mix(bandVolumeGain());   // the output waveform moves with it, audio running or not
-        mix(proc.apvts.getRawParameterValue("mbBands")->load());
+        mix(proc.value("mbBands"));
         for (int other = 1; other <= 3; ++other)
             if (other != slot)
                 for (auto& pt : ghost[other - 1].points) { mix(pt.x); mix(pt.y); mix(pt.inDx); mix(pt.inDy); mix(pt.outDx); mix(pt.outDy); mix(pt.bend); mix(pt.bendX); }
@@ -808,7 +808,7 @@ size_t EnvelopeEditor::computeKey() const
     mix(bezierMode() ? 1.f : 0.f);
     mix(proc.sidechainActive.load() ? 1.f : 0.f);
     if (proc.effectPanelOpen.load())
-        for (const char* id : { "ringAmt", "ringSmooth", "ringLen", "ringSens", "spectraAmt", "spectraLen" }) mix(proc.apvts.getRawParameterValue(id)->load());
+        for (const char* id : { "ringAmt", "ringSmooth", "ringLen", "ringSens", "spectraAmt", "spectraLen" }) mix(proc.value(id));
     mix(proc.effectPanelOpen.load() ? 1.f : 0.f);
     mix(slot > 0 && proc.showFullKick.load() ? 1.f : 0.f);   // a held graph must redraw when the kick view is switched
     mix(proc.hideKick.load() ? 1.f : 0.f);
@@ -883,7 +883,7 @@ void EnvelopeEditor::drawEffects(juce::Graphics& g)
     const float wide = b.getWidth() / (float) bins;
     const auto read = [](const std::atomic<float>& v) { return juce::jlimit(0.f, 1.f, v.load(std::memory_order_relaxed)); };
 
-    if (proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0005f)
+    if (proc.value("ringAmt") > 0.0005f)
     {
         const auto colour = theme::ringInk();
         juce::Path area, low;
@@ -907,7 +907,7 @@ void EnvelopeEditor::drawEffects(juce::Graphics& g)
         g.drawText("RING MOD", juce::Rectangle<float>(b.getX() + 6.f, b.getBottom() - 18.f, 90.f, 14.f), juce::Justification::centredLeft, false);
     }
 
-    if (proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0005f)
+    if (proc.value("spectraAmt") > 0.0005f)
     {
         const auto colour = theme::spectralInk();
         const float y = b.getY() + 32.f;
@@ -919,7 +919,7 @@ void EnvelopeEditor::drawEffects(juce::Graphics& g)
             }
         g.setColour(colour);
         g.setFont(fonts::condBold(12.f));
-        g.drawText("SPECTRAL DUCK " + juce::String(juce::roundToInt(proc.apvts.getRawParameterValue("spectraLen")->load())) + " ms",
+        g.drawText("SPECTRAL DUCK " + juce::String(juce::roundToInt(proc.value("spectraLen"))) + " ms",
                    juce::Rectangle<float>(b.getX() + 6.f, y + 11.f, 130.f, 14.f), juce::Justification::centredLeft, false);
     }
 }
@@ -965,7 +965,7 @@ void EnvelopeEditor::paint(juce::Graphics& g)
     {
         const auto b = plotBounds();
         const float x = toScreen(mk, 0.f).x;
-        const float preMs = proc.apvts.getRawParameterValue("trigPre")->load();
+        const float preMs = proc.value("trigPre");
         if (mk > 0.f) { g.setColour(theme::handle.withAlpha(0.07f)); g.fillRect(b.withRight(x)); }
         g.setColour(theme::handle.withAlpha(0.85f));
         for (float y = b.getY(); y < b.getBottom(); y += 7.f) g.drawLine(x, y, x, std::min(y + 3.5f, b.getBottom()), 1.f);
@@ -1024,7 +1024,7 @@ void EnvelopeEditor::mouseDown(const juce::MouseEvent& e)
     if (markerX() >= 0.f && ! e.mods.isPopupMenu() && markerTab().contains(e.position))   // the Pre-duck handle
     {
         dragMarker = true;
-        markerStartMs = proc.apvts.getRawParameterValue("trigPre")->load();
+        markerStartMs = proc.value("trigPre");
         if (auto* prm = proc.apvts.getParameter("trigPre")) prm->beginChangeGesture();
         setMarkerFrom(e.position.x);
         return;
@@ -1166,7 +1166,7 @@ void EnvelopeEditor::mouseUp(const juce::MouseEvent&)
     {
         dragMarker = false;
         if (auto* prm = proc.apvts.getParameter("trigPre")) prm->endChangeGesture();
-        if (std::fabs(proc.apvts.getRawParameterValue("trigPre")->load() - markerStartMs) > 1e-4f)
+        if (std::fabs(proc.value("trigPre") - markerStartMs) > 1e-4f)
         {   // one undo step for the whole drag
             auto before = proc.captureUndoState();
             before.preMs = markerStartMs;
@@ -1184,9 +1184,9 @@ void EnvelopeEditor::mouseDoubleClick(const juce::MouseEvent& e)
     {
         if (auto* prm = proc.apvts.getParameter("trigPre"))
         {
-            const float was = proc.apvts.getRawParameterValue("trigPre")->load();
-            prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getDefaultValue()); prm->endChangeGesture();
-            if (std::fabs(proc.apvts.getRawParameterValue("trigPre")->load() - was) > 1e-4f)
+            const float was = proc.value("trigPre");
+            params::reset(prm);
+            if (std::fabs(proc.value("trigPre") - was) > 1e-4f)
             {
                 auto before = proc.captureUndoState();
                 before.preMs = was;

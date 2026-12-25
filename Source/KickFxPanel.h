@@ -12,8 +12,8 @@ public:
     static constexpr int width = 272, height = 310;
 
     KickFxPanel(FreeLfoProcessor& p, juce::LookAndFeel& laf)
-        : proc(p), duck(p, "spectraAmt", false, false), duckLength(p, "spectraLen", false, false), ringAmount(p, "ringAmt", false, false),
-          ringSmooth(p, "ringSmooth", false, false), ringLength(p, "ringLen", false, false), ringSens(p, "ringSens", false, false)
+        : proc(p), duck(p, "spectraAmt", false), duckLength(p, "spectraLen", false), ringAmount(p, "ringAmt", false),
+          ringSmooth(p, "ringSmooth", false), ringLength(p, "ringLen", false), ringSens(p, "ringSens", false)
     {
         setLookAndFeel(&laf);
         setSize(width, height);
@@ -49,7 +49,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(theme::panel);
-        const auto read = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+        const auto read = [this](const char* id) { return proc.value(id); };
         const auto percent = [](float v, bool offAtZero) {
             return offAtZero && v < 0.0005f ? juce::String("off") : juce::String(juce::roundToInt(v * 100.f)) + " %";
         };

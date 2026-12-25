@@ -1,0 +1,322 @@
+# MUVMNT LFO user guide
+
+[Back to the README](../README.md) · [Measurements and performance](measurements.md) · [For developers](development.md)
+
+## Triggering
+
+### Sidechain trigger
+
+Use **Trigger** when the kick falls between beats or skips a beat. Open **Trigger** above the graph and switch on **Sidechain trigger**. Play the quietest kick you want to catch and drag the yellow **Threshold** marker just below its peak.
+
+![Trigger panel with an 8 ms Pre-duck setting and the gold KICK line near the start of the curve](images/trigger-dark.png)
+
+The example uses 8 ms of Pre-duck. Use **Auto pre-duck** to set it for your own kick.
+
+- **Sidechain trigger** is off by default. When enabled, each detected kick starts the curve in any rate mode. The curve plays once and waits for the next kick.
+- **Threshold** sets the level a kick has to reach. The meter works even with Trigger off. Double-click the marker to reset it.
+- **Hold-off:** the shortest time between two kicks (5 to 500 ms). The default 60 ms suits 1/16 rolls at up to about 200 bpm.
+- **Pre-duck** (0 to 30 ms, 3 ms by default) delays the sound so the curve can start before the kick, which keeps the first milliseconds of the kick clear. Set it to 0 for no delay at all. Your DAW receives the delay for compensation. In Linear phase it uses the existing delay.
+- **KICK line** marks the estimated start of the kick. Drag the handle at the top to set Pre-duck or double-click it to reset. Try the **Pre-duck pump** preset, or draw a fall from full volume to silence inside the tinted area. A shorter cycle gives you more room to draw.
+- **Double-click the dashed line** to pin a point at zero. Drag it vertically to adjust the level or double-click it to remove it. While Trigger waits for a kick, the playhead rests at the start of the cycle.
+- The lamp in the panel and on the **Trigger** key flashes on every kick it finds.
+
+How the curve plays: the **Rate** sets how long the whole curve takes (a note value follows your tempo, or Hz). A curve always ends at the height it starts at, so the default pump ends with a drop back to 0 that sets up the next loop. That closing drop is not played: the curve plays up to the point before it and holds there (full level, for the default pump). A curve whose last stretch rises or stays level (like **Late rise** or **Pre-duck pump**) plays all the way. Offset still moves the start. In Multiband every band restarts together, each with its own curve and rate.
+
+The detector adds no latency. By default it listens mainly below 150 Hz, so hats are less likely to set it off. Turn on **Full band** if your kick is mostly click and the sidechain carries only the kick. Set **Threshold** below the quietest hit you want to catch. With no sidechain connected, the plugin runs as if Trigger were off.
+
+**Keeping the attack clear.** Detection takes time, especially with a soft attack. The plugin looks back up to 25 ms to estimate when each kick started. **Auto pre-duck** adds 2.5 ms to the measured lag so the sound can duck before the kick reaches the output. The quick dip holds for 5 ms, even with a long **Smooth** setting. With Pre-duck off, some of the sound can still overlap the attack.
+
+A pinned point follows Pre-duck and the cycle length even with the editor closed. Check the gold waveform against the KICK line on layered kicks. A gap of more than about 6 ms between the click and the body can throw off the estimate.
+
+### MIDI trigger
+
+Switch on **MIDI trigger** in the same panel to start the curve from MIDI notes instead of, or as well as, a kick. Every note-on starts the curve once, in Sync, Hz and Multiband, and then it waits for the next note. Use it for ghost notes or a kick pattern that doesn't line up with the grid. Send the notes to the track's MIDI input. A chord counts as one hit and note-offs are ignored. It uses the same Pre-duck as the sidechain trigger (3 ms by default, and the only latency it adds). The older **MIDI retrigger** (Full Band Hz mode) keeps looping instead of playing once, and stands aside while a trigger is on.
+
+**In FL Studio**, MIDI doesn't reach an effect plugin by default, so send it through a port:
+
+1. **Make the notes.** In the Channel Rack, add a **MIDI Out** channel (the + button, then MIDI Out). In its settings, set **Port** to a number, for example 1. Draw your ghost notes for it in the Piano Roll. The pitch doesn't matter, because every note-on counts.
+2. **Let the plugin listen.** Open MUVMNT LFO in the Mixer insert. Click the small gear or arrow icon at the top left of the plugin window, which opens FL's plugin wrapper settings. Go to the **MIDI** tab and set **Input port** to the same number as the MIDI Out channel.
+3. **Switch it on.** In the plugin, click **MIDI trigger** in the Trigger panel. Press play. The curve should fire on each note and rest at full level in between.
+
+## Lining up with the kick
+
+### Align
+
+If the low end sounds thin when the kick and bass play together, route the kick to the sidechain and open **Align**. Play a section where the bass overlaps the kick’s tail.
+
+![Align panel with Auto align, a manual delay of 3.40 ms and Adaptive switched off](images/align-dark.png)
+
+- **Auto align** listens for a second, then sets the delay and polarity once. It compares the kick’s tail and the bass below 150 Hz and chooses the shortest delay that performs nearly as well as the best match.
+- **Delay** moves the bass back by 0 to 20 ms while the curve keeps its timing. To flip the input polarity manually, click **Ø** below the gain knobs.
+- **Adaptive** repeats the measurement on each kick as the bass changes notes. The panel shows the latest result and greys out manual Delay while Adaptive controls it.
+
+Adaptive uses the Trigger panel’s **Threshold**, **Hold-off** and **Full band** settings even when Trigger is off. Alignment always compares the low end. It analyses 180 ms after each hit and crossfades to the new settings over 10 ms.
+
+**Adaptive adds 200 ms of latency** and reports it to your DAW. It’s off by default and unavailable in Linear phase. In Sync mode the curve stays aligned with the delayed audio. Pre-duck uses the same look-ahead without adding more latency, even with Trigger off. Double-click the dashed KICK line to pin a point to it.
+
+### Kick FX
+
+Both effects follow the sidechain kick and add no latency. Use them with a curve, or leave the curve flat at full level to hear the effects on their own.
+
+**Spectral duck** listens to eight overlapping bands between 30 and 400 Hz. It cuts most where the kick is strongest and leaves bands more than 18 dB below the strongest one alone. The cut happens before the curve applies its gain, so the filters can't bring the bass back through a fully closed curve. **Length** runs from 30 to 500 ms (150 ms by default). The cut holds for the first half and fades over the second.
+
+**Ring mod** turns the sound down as the kick waveform gets louder. **Amount** sets the depth. At minimum **Smooth**, the sound comes back between individual swings of the waveform. Turn it up to follow the kick's overall envelope. Lower **Sensitivity** to let more of the sound through during a quiet tail. **Length** limits the effect to a window with the same fade as Spectral duck, or follows the whole kick at the maximum setting.
+
+Open **Kick FX** during playback to see both effects. The blue strip shows the strength of the spectral cut, including the Amount setting. The purple line shows Ring mod’s gain on the same scale as the curve.
+
+![Kick FX during playback with Spectral duck at 75% and Ring mod at 65%, showing the blue strip and purple gain trace](images/kick-fx-dark.png)
+
+## Using it
+
+[Sidechain setup](../README.md#sidechain-your-kick-fl-studio) · [Auto Curve](#auto-curve) · [Full Band and Multiband](#which-mode-should-i-use) · [Troubleshooting](../README.md#troubleshooting)
+
+For a kick on every beat, start in **Full band** with **Rate** set to **1/4**. At **100% Depth**, the bottom of the graph is silence and the top is full volume. Drag a point on the rising part of the curve to the right to bring the bass back later.
+
+Double-click to add a point. Drag the point to move it or use its blue Bézier handles to bend the curve. The selected point fills blue. A gold ring marks a point pinned to the KICK line. Click empty space to hide the controls and click the curve to show them again.
+
+**Presets** includes 20 factory shapes and 8 all-band presets. You can save your own and copy curves between instances.
+
+### Timing and MIDI
+
+**Rate** sets the length of one cycle. Sync follows your song from 8 bars down to 1/64, with dotted and triplet options. Hz runs freely from 0.01 to 40 Hz. Switching between them keeps the closest available speed.
+
+In Full Band Hz mode, **MIDI retrigger** restarts the curve on each MIDI note-on. This lets a separate MIDI pattern control the rhythm without an audio sidechain. It stands aside while the sidechain or MIDI [trigger](#sidechain-trigger) is on.
+
+**Depth** blends in the curve. **Smooth** softens abrupt changes. **Offset** shifts the curve within the cycle. **Scope opacity** changes only how strongly the waveforms show up.
+
+### All controls
+
+| Do this | To get this |
+|---|---|
+| Double-click empty space | Add a point |
+| Drag a point | Move it. The first and last points share the same height |
+| Double-click a point | Delete it (the first and last points stay) |
+| Double-click the first or last point | Toggle easy-ease (flat tangents) |
+| Drag a handle | Bend the curve; the opposite handle follows on smooth points |
+| Shift while dragging a handle | Break the handles apart |
+| Double-click a handle | Join the two handles again: the one you click stays, and the other lines up with it (as far as the graph allows). A handle that has become too short to see comes back |
+| Option/Alt or Ctrl while dragging a handle | Snap the handle's tip to the grid |
+| Hold Option/Alt while dragging or adding a point | Snap to the grid (reversed if the **Snap** button is on) |
+| Magnet button (top bar) | **Snap** to the grid, on or off |
+| Drag the number next to the magnet | Set the number of grid lines (2 to 64) |
+| Click empty space / click the curve | Hide / show all points and handles |
+| **Bezier handles** switch | Switch between handles and Simple mode (the curve is converted) |
+| Drag a diamond (Simple mode) | Bend that segment; double-click to straighten |
+| Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z or Ctrl+Y, or the top-bar arrows | Undo / redo curve edits (last 50 steps) |
+| **Presets** | Pick or save a curve, copy or paste |
+| **Reset Curve** | Restore the current curve to its default |
+| Double-click or right-click a knob | Type an exact value. Try `1/8` or `1 bar` for Rate, or `37.5%` for Depth, Offset and Scope opacity. Right-click also has Reset and your DAW's options, such as automation, if it provides them |
+| Ctrl/Cmd-click or Alt-click a knob | Reset it |
+| **Trigger** (top bar, left of the curve tools) | Open the sidechain trigger panel: on / off, threshold, hold-off |
+| **Note / Hz** switch (left of Rate) | Rate synced to the song, or in Hz. In Full Band, Hz mode adds a **MIDI retrigger** switch |
+| **•** / **3** (right of Rate, in Sync) | Dotted / triplet |
+| **Simple** / **Detailed** / **Maximize** under Auto Curve | Make a curve from the sidechain kick (Maximize: Full Band only) |
+| Eye button (top bar) | Hide / show the curve. It keeps shaping the sound, and can't be edited while hidden |
+| Playhead button (top bar) | Hide / show the line that moves across the graph |
+| **+** button (top bar) | Show the kick and the output added together |
+| Two-waves button (top bar) | Turn the red cancellation warning on or off |
+| Kick-wave button (top bar) | How the sidechain kick is drawn: in Multiband the whole kick (default), the selected band's part, or hidden; in Full Band shown or hidden |
+| **Full Band / Multiband** | One curve for the whole sound, or one per band |
+| Click the end-of-cycle meter | Show or hide the end-zone bar |
+| Small knobs under the meters | Input / output gain; double-click, Ctrl/Cmd-click or Alt-click resets to 0 dB, right-click for options |
+| **Ø IN** | Reverse the input's polarity (filled while on) |
+| **Clipper** (Multiband) | Cycle the output clipper: Off / Soft / Hard |
+| **Active** | Toggle processing. Switch it off to hear the dry signal |
+| Half-moon button | Light / dark theme |
+| **60 / 30 fps** | Window animation speed; 30 uses less CPU. The sound is not affected |
+| Drag the bottom-right corner | Resize the window (880x500 to 2000x1300) |
+
+The theme, frame rate and window size are remembered.
+
+
+### Auto Curve
+
+1. Route your kick into the plugin's sidechain ([how to in FL Studio](../README.md#sidechain-your-kick-fl-studio)).
+2. Set **Rate** so one cycle holds one hit (usually 1/4 for a kick on every beat).
+3. While the project plays, press **Simple**, **Detailed** or **Maximize**.
+
+It reads the audio once, when you press: the last full cycle of the kick and, for Detailed and Maximize, your sound over the last four cycles. It doesn't keep following the audio. It changes only the curve (in Multiband, only the selected band), and one undo brings the old one back. Treat the result as a starting point and adjust it by ear.
+
+| | Simple | Detailed |
+|---|---|---|
+| Looks at | the kick only | the kick **and** your sound |
+| Curve | 3 to 6 points: down while the kick is strong, then one smooth rise | up to 16 points: follows how much room is left, including dips where both are loud again |
+| Gives you | a predictable duck with plenty of room for the kick | more of your sound, mostly when it is plucked, rhythmic or fading in. With a steady, loud sound the two keep about the same amount |
+| Watch out for | ducking more than needed | it's fitted to the last four cycles, so press it again where the notes or rhythm change. It's also more detailed to edit by hand |
+
+- **Levels:** Simple and Detailed duck fully at the kick's loudest moment (at 100% Depth). Detailed measures the kick and your sound each against its own peak, so send levels don't matter; it assumes the two are about equally loud in your mix. If your sound is silent, it assumes full level. It compares peaks, not frequencies or perceived loudness, so it can't guarantee against clipping or masking.
+- **The end of the cycle:** curves for a single hit end with a short drop just before the loop point. If the kick is still ringing there, Detailed stays at the room it leaves instead of jumping to full first. If a sharp kick on the beat seems to start a few milliseconds early, Simple stays silent up to the loop point, while Detailed ends its drop right at it.
+- **Other settings:** Depth, Smooth, Offset and Rate stay as they are. Lower Depth for gentler ducking, and remember that Smooth delays the shape.
+- **Long kicks and several hits (Detailed only):** it can handle kicks still ringing when the next one comes (many hard-techno kicks and 808s at fast tempos) and up to four hits per cycle. A kick that stays loud leaves little room, so your sound stays well down and rises late. With a kick on every beat, a 1/4 rate is still the most accurate.
+- **Window:** it only records while the plugin window is open.
+- **When it refuses:** it says why and changes nothing. Reasons include no sidechain, silence, less than a full cycle recorded since the window opened or the rate or offset changed, a hit still ringing at the loop point, too little kick in the selected band, or a signal that never fades enough or has more than one hit per cycle. Detailed accepts some of the last two (see above), but still refuses a kick that never dies down, a steady bass line, more than four hits, or hits too close together to follow with 16 points.
+
+#### Maximize (Full Band)
+
+Use **Maximize** when the kick and bass play the same pattern for a few beats. It checks how the two signals add together at different bass levels over the last four cycles. This takes their timing, phase and relative levels into account.
+
+For a single kick it holds the curve down for the first 30 ms, then brings the bass back wherever there’s room. If the bass would clash with the kick again later, the curve dips just before that clash. It smooths over very short gaps between waveform peaks to avoid rapid changes in gain.
+
+- **Peak** — The aim is to keep the sum close to the louder signal’s own peak.
+- **Cancellation** — Where the kick is clearly audible, the aim is to keep it within about 2 dB of its original level.
+- **Polarity** — If flipping **Ø IN** would keep at least 8% more of the recorded sound’s energy, a tip suggests trying it. Nothing changes automatically. If you flip it, play a few beats and press **Maximize** again.
+- **Changing notes** — A clash on any of the recorded beats can limit the curve at that point. Try **Detailed** too if the bass changes phase or rhythm on every beat.
+- **Long kicks and several hits:** when it can't shape these itself, it uses Detailed's method and says so.
+- **Press it again** after changing the notes, levels, kick timing or polarity, once a few beats have played.
+- **Limits:** it hears the two as they reach the plugin, in mono. It doesn't allow for Smooth, and below full Depth your sound may not be ducked far enough to stay within the peak limit. Later changes in your mix aren't included, so check your meters and use your ears.
+
+### Multiband
+
+- **Select and split:** click a coloured region to edit that band. Move a split by dragging its line, slope box or frequency. With two bands the split goes up to 12 kHz; with three, the low split stops at 1 kHz.
+- **Slopes (Crossover only):** click a slope box to choose 6, 12, 24, 48, 72 or 96 dB/octave for each split.
+- **Spectrum:** the grey fill is the input; the blue line is the output after ducking. The strip also shows each band's filter response.
+- **Band volume:** drag a band's line up or down (-12 to +6 dB, Shift for fine control; double-click, Ctrl/Cmd-click or Alt-click resets it). It sets the balance without changing the curves. Presets and Reset Curve leave it alone, and your DAW can automate it.
+- **Solo:** press **S** beside a band's name. Several bands can be soloed.
+- **Linking:** the chain beside Rate, Depth, Smooth or Offset makes every band use one value, copied from the one you're viewing. Your DAW then lists it as "All Bands ..."; it is the Mid parameter (Low with two bands), so automate it with the link on.
+- **All-band presets:** one click sets every band's curve and the band count (a 2-band preset leaves the mid curve alone). Rates, depths and splits stay put.
+- **Defaults:** a house-style pump where the lows stay ducked longest and the highs recover fastest.
+
+
+### Waveforms, meters and gain
+
+- **Waveforms:** the input is drawn faintly, folded onto the LFO cycle, with the plugin's output over it. In Full Band the output is coloured by pitch (a rough estimate: red lows through to blue highs); in Multiband, by band. **Scope opacity** sets how strong they are. A grey line shows the actual gain after Depth, Smooth and Offset.
+- **Sidechain and overlap** — The gold outline shows the kick. Gold hatching marks where the kick and ducked output are both loud relative to their own peaks. Hiding the kick also hides the gold hatching. These display controls leave the audio unchanged.
+- **Multiband kick view** — The kick button cycles between the whole kick, the selected band and a hidden outline. The hatching always compares matching bands. The filtered picture stays aligned with the kick, though a sharp hit can spread slightly on either side.
+
+- **Red hatching (cancelling):** off until you switch on the phase warning button. It marks where adding the kick to the output makes the sum at least 2 dB weaker than the louder of the two alone, so polarity, timing and phase count. Red replaces gold. In Multiband it compares the whole output with the whole kick, so it can come from a band other than the one shown.
+- **Kick + output:** the **+** button shows the output and the sidechain added together, as mono, as they reach the plugin (in Multiband, the whole output and the whole kick). Red lines above and below the graph mark where the sum goes past full scale. That doesn't necessarily mean your final mix clips.
+- **Hide curve:** the eye button hides the curve, points and handles so the audio is easier to see.
+- **While stopped:** when your DAW stops, the graph keeps what was recorded with the window open. Sounds you preview while stopped are still shaped, but the graph doesn't move.
+- **End-of-cycle meter:** shows where the output waveform is when the curve drops; the large arrow is the newest cycle. Near the centre is safe. Yellow, orange or red means the wave is still swinging, which can click: duck harder at the end, ease the fall or add some Smooth. Click it for an **end-zone bar** showing the range over the last 4% of the cycle. In Multiband it follows the selected band.
+- **IN / OUT meters:** peak meters up to 0 dB in Full Band and +6 dB in Multiband, where adding bands and boosting them can go over. The red lamp lights for two seconds on any peak above 0 dBFS.
+- **Gain knobs:** -24 to +24 dB. Input gain comes before everything else; output gain comes before the clipper.
+- **Ø IN:** flips the input's polarity, not the sidechain's. You'll only hear it where the sound plays with another one, such as a bass under a kick. It adds no delay and switches without clicks.
+- **Clipper:** Soft (linear up to -2 dB, then a smooth shoulder) or Hard (flat at 0 dB). It's off by default. It doesn't oversample, so loud high frequencies clipped hard can fold back as aliasing (a 10 kHz tone 1 dB over the ceiling gives about -26 dB of it); bass and kicks barely do.
+
+
+## Which mode should I use?
+
+Start with **Full Band**. Switch to **Multiband** if you need different ducking for the lows, mids and highs. The plugin reports zero latency until you turn on the Trigger, which brings its 3 ms **Pre-duck** (set it to 0 for none). Only **Pre-duck**, **Adaptive** and **Linear phase** add host-compensated delay.
+
+| You want | Try |
+|---|---|
+| Classic sidechain pumping on one sound | Full Band |
+| Hard, clean ducking of only the lows | Multiband, Crossover |
+| Gentle movement on a full mix, keeping drums close to the original | Multiband, Dynamic EQ |
+| Hard band ducking with kicks and transients keeping their shape at the splits, when latency is fine (mixing, not recording) | Multiband, Linear phase |
+| Blending with a dry copy outside the plugin | Full Band |
+
+### The trade-offs in detail
+
+### Full Band
+
+With the optional processing off, one gain curve shapes the whole signal without filtering or adding latency. As with any volume shaper (and with each band in Multiband):
+
+- **Clicks:** a very fast drop or rise can click, especially on bass and 808s. Ease the edge or add some Smooth.
+- **Too much Smooth** rounds off the shape and delays it, so the pump feels less tight.
+- **Very fast, deep movement** (fast Hz rates, hard gates) changes the tone as well as the volume.
+- **It ducks everything together**, so hats and vocals in the same audio dip with the bass.
+
+### Multiband: Crossover (default)
+
+**Good for:** the clearest separation, such as ducking the lows hard while barely touching the highs.
+
+- **Phase shifts even with flat curves** near the splits (except at 6 dB). No latency is reported, because the shift differs by frequency and your DAW can't compensate for it.
+- **Drums can feel a bit softer**, often subtly. Compare with bypass, which skips the filters (Depth 0 doesn't).
+- **Peaks can get higher** even with nothing ducked: about 4 to 6.5 dB in a test with a clipped 55 Hz bass (no rise at 6 dB). Watch the OUT meter, lower OUT, or use the Clipper, which adds distortion when it works.
+- **Parallel blending can cancel frequencies** (every slope except 6 dB), including a dry duplicate or an outside wet/dry mix. Use Depth instead if you want less effect.
+- **Steeper slopes** separate better but shift more and use more CPU. Around a 150 Hz split the delay is roughly 3 ms at 24 dB, up to about 8 ms at 48 dB and 19 ms at 96 dB; at 2.5 kHz and 24 dB it's about 0.2 ms. **24 dB is a good starting point.** The 6 dB bands overlap a lot.
+
+### Multiband: Dynamic EQ
+
+**Good for:** staying close to the original, especially on full mixes and drums. It works like an EQ that moves with your curves.
+
+- **Flat curves leave the audio untouched**, bit for bit (band volumes and gain knobs at 0 dB, Clipper and Ø IN off), with no added latency.
+- **It still shifts phase when the bands are at different levels**, like any EQ.
+- **The bands are less separate:** the slope is fixed and gentle (about 12 dB/octave).
+- **It ducks less deeply.** With a 200 Hz split and the low band fully ducked, 60 Hz drops about 21 dB (42 dB in Crossover at 24 dB) and 100 Hz about 12 dB (25 dB). For nearly no low end, use Crossover or raise the split, which affects more of the sound above it.
+- **Keep three-band splits far apart**, or the mid band gets weaker and less focused.
+
+### Multiband: Linear phase
+
+**Good for:** the Crossover's clean separation without its phase shift, so kicks, drums and bass keep their shape where the bands meet. Best while mixing.
+
+- **Adds latency:** about 48 ms at any sample rate. The plugin tells your DAW, which delays your other tracks to match, so everything stays in time. The LFO, the sidechain and bypass are all delayed by the same amount, so the ducking still lands on the beat.
+- **Switching latency** can cause a short gap. Some DAWs only adjust compensation when playback stops. Pre-duck and Adaptive can also add latency in the other modes. In Linear phase, Pre-duck uses the existing delay and Adaptive is unavailable.
+- **Monitoring through the plugin feels late** while you record or play live. Switch to Crossover for that.
+- **Flat curves give back the input exactly**, only later (band volumes and gain knobs at 0 dB, Clipper and Ø IN off).
+- **The same slopes** as Crossover (6 to 96 dB/octave), and about the same CPU as Crossover at 96 dB.
+- **Steep slopes can ring a little just before a sharp hit** near a split (pre-ringing), as linear-phase filters do. Gentler slopes ring less, so if you hear a soft swell just before the kick, try a gentler slope or move the split.
+
+### Band volumes
+
+They work in every type, after the ducking. In Dynamic EQ they reach further into neighbouring bands, and unequal volumes shift phase even with flat curves. Boosting raises your peaks, so watch the OUT meter.
+
+Trust your ears: match the volume and compare with bypass while the whole track plays.
+
+
+## Ableton Live Sync companion
+
+Live can report a beat position that leads the audio after a plug-in with lookahead. [MUVMNT Live Sync](../MaxForLive/MUVMNT%20Live%20Sync.amxd) is an optional Max for Live audio effect for Live 12 with Max 9 that corrects this. It needs MUVMNT LFO 0.1.11 or newer. Download the device from the [release page](https://github.com/baggofficial/MUVMNT-LFO/releases/tag/v0.1.12-beta) or build it with `python3 MaxForLive/build.py`.
+
+1. Keep Delay Compensation on. Drop one copy of the Max device on Main. That's all: there's nothing to configure or click, and new MUVMNT LFO instances are picked up by themselves.
+2. The device shows how many instances are linked. Linking happens while Live is stopped, so stop playback after adding an instance and give it a few seconds. Don't change the chain during an export.
+3. Save the device in your default Live template if you want it in every new Set. If two copies are in the Set, the one with the lowest ID that is switched on works and the other shows "Inactive".
+
+**How it finds the instances.** Live can't tell a plug-in which device it is. So MUVMNT LFO (only when it runs inside Live) and the Max device talk over UDP on your own computer (ports 47431 and 47432; the plug-in listens on 127.0.0.1 only). The device asks one instance at a time to briefly report a different latency to Live, sees which device in the Set changed, and then sends that instance its correction. Latency reported to Live returns to normal right after. If the device is removed or switched off, the instances drop the correction by themselves within a few seconds. A firewall that blocks local UDP would stop the link, and then MUVMNT LFO behaves as it does without the device.
+
+### Tested in Live 12.4.17 on macOS
+
+A 1 kHz tone went through Limiter lookahead devices, then MUVMNT, and I compared offline exports with a MUVMNT that has no earlier device.
+
+- **Without the companion** the curve ducked early by the full upstream delay: 5 ms after one Limiter, 11.6 ms after two.
+- **With the companion** the exports matched the reference to within 2 sample-values (16-bit rounding), at 167 and 120 bpm, and again after the Limiter was removed.
+- **Real time:** a recording through Live's Resampling input showed the same on/off difference. One early take made right after linking showed no correction and did not repeat, so wait a few seconds after changing a chain.
+- **Two instances on one track:** one before and one after a Limiter got 0 and 256 samples, and the export matched.
+- **Group track:** MUVMNT on a group follows its slowest child. With a Limiter on the child it matched, and with the companion off it ducked 5 ms early.
+- **Return track:** Live delays a return to match the slowest track in the Set, whatever the send levels are, and the companion does the same. With two Limiters on a track it matched. With no latent track the return still ducked 8 ms early and the companion could not see why, so returns can be off when something delays audio without reporting it.
+- **Not checked:** other Live versions, Windows, racks and automated tempo.
+
+
+The companion reads nearby device latencies in samples and adjusts the Sync clock for Full Band and Multiband. It adds no audio delay. The effect leaves Phase Offset, Hz, sidechain Trigger and other hosts’ timing alone. 
+
+**What is and isn't covered (first version):**
+
+- Any number of instances, on audio and MIDI tracks, serial paths inside racks, Group tracks (after the slowest child) and Return tracks (after the slowest track in the Set).
+- **Not covered:**
+  - **Main track:** a MUVMNT on Main is skipped.
+  - **Drum Rack return chains** and the sidechain *Audio From* latency are not followed.
+  - **Track Delay:** the mixer's Track Delay setting is not read.
+  - **Routing between tracks:** other tracks routed into a group, and one track feeding another through its output routing, are not followed.
+  - **Sidechain routing:** the sidechain input is not followed.
+  - **Tempo automation:** tempo changes during the delay are ignored.
+  - **Returns:** a latency that Live applies without reporting it can leave a return off by a few ms.
+  - **Other hosts:** other Live versions, Windows and macOS Intel builds are untested.
+
+Use the sidechain Trigger for actual kick timing when routing is complex.
+
+To rebuild the self-contained device, run `python3 MaxForLive/build.py`. Run `node tests/live_sync_test.js` to check the packaged script and simulated device chains.
+
+## More screenshots
+
+
+**Dynamic EQ** uses a fixed gentle slope at each split.
+
+![Multiband with Dynamic EQ selected and the frequency response shown above the curve](images/multiband-dyneq-dark.png)
+
+**Kick overlap** marks where the kick and bass are both loud.
+
+![Gold hatching where the sidechain kick overlaps the ducked bass](images/kick-overlap-dark.png)
+
+**Kick + output** shows where the two signals together exceed full scale.
+
+![Red marks on peaks where the sum of the kick and output exceeds full scale](images/kick-output-dark.png)
+
+**Multiband presets** let you change all bands at once or just the selected curve.
+
+![Preset menu with all-band presets on the left and individual shapes on the right](images/presets-dark.png)
+
+**Light mode** is available from the half-moon button in the top bar.
+
+![Full Band in the light theme](images/single-light.png)
+

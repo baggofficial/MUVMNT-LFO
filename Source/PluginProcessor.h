@@ -15,6 +15,7 @@
 #include "AutoAlign.h"
 #include "SpectralDuck.h"
 #include "LiveLink.h"
+#include "ParamUtils.h"
 
 class FreeLfoProcessor : public juce::AudioProcessor, private juce::Timer, public LiveLink::Client
 {
@@ -30,8 +31,7 @@ public:
     void refreshParameterNames();
     // The Multiband types (the "mbEngine" parameter's choices)
     enum Engine { engineCrossover = 0, engineDynamicEq = 1, engineLinearPhase = 2 };
-    // Linear phase, Adaptive and Pre-duck report their latency to the host. Called from
-    // the processor's timer (message thread), so a change of type reaches the DAW within about 100 ms.
+    // What the latency should be (Linear phase, Adaptive, Pre-duck). The timer passes changes on to the DAW.
     int wantedLatency() const;
     // What the host is told. While the Live companion probes this instance it is a distinctive number instead.
     int reportedLatency() const { const int p = linkProbeSamples.load(); return p >= 0 ? p : wantedLatency(); }
@@ -80,8 +80,7 @@ public:
     bool hasKickPoint(int slot) const { return slotHasKick[(size_t) juce::jlimit(0, numSlots - 1, slot)].load(std::memory_order_relaxed); }
     // Bezier handles <-> simple bend, applied to every curve (single + the three bands) when the user flips the switch
     void convertCurveMode(bool toBezier);
-    // Undo / redo for the curves (message thread only). One entry is a snapshot of all four curves plus the
-    // Bezier switch, so an entry costs well under 2 KB; the history is capped at maxUndo entries (about 100 KB).
+    // Undo / redo for the curves (message thread). One entry: all four curves and the Bezier switch.
     struct UndoState
     {
         std::array<Envelope, numSlots> env;
@@ -95,25 +94,24 @@ public:
     bool canUndo() const { return !undoStack.empty(); }
     bool canRedo() const { return !redoStack.empty(); }
     size_t undoDepth() const { return undoStack.size(); }
-    // Replace one curve with a preset / pasted curve: converted to the current style (Bezier handles or simple
-    // bend), recorded for undo.
+    // Replaces one curve (preset, paste) in the current style, as one undo step.
     void applyCurve(Envelope e, int slot);
-    // Replace every band's curve at once (a multiband preset) and switch to its band count: one undo step for both.
-    // With two bands only low and high are replaced.
+    // The same for all bands, with the band count (two bands: only low and high).
     void applyBandCurves(const std::array<Envelope, 3>& curves, bool threeBands);
-    // "Curve from kick" (message thread): builds a starting curve for `slot` from the last cycle of the sidechain signal
-    // (precise: and of the sound being ducked) and applies it as one undo step. Anything but ok leaves every curve untouched.
+    // "Curve from kick" (message thread), one undo step. Anything but ok leaves the curves untouched.
     kickfit::Result fitCurveToKick(int slot, kickfit::Style style = kickfit::Style::safe);
     bool undo();
     bool redo();
     static const char* bandSuffix(int band) { return band == 0 ? "L" : band == 1 ? "M" : "H"; }
 
     juce::AudioProcessorValueTreeState apvts;
+    // A setting's current value by its ID (for the editor and the message thread; the audio code keeps its own pointers)
+    float value(juce::StringRef id) const { return apvts.getRawParameterValue(id)->load(); }
+    bool isOn(juce::StringRef id) const { return value(id) > 0.5f; }
     std::atomic<float> uiPhase { 0.f };          // LFO phase at the end of the last block
     std::atomic<double> uiPhaseTimeMs { 0.0 };   // when it was published (for the editor to extrapolate)
     std::atomic<unsigned> blockCounter { 0 };    // bumps every block: tells the editor audio is flowing
-    // True while the DAW is stopped and the graph keeps what it showed during playback: nothing on it is being recorded,
-    // and the playhead line stays where it stopped. Only the display: the audio is processed the same either way.
+    // DAW stopped: the graph holds what it showed during playback (display only)
     std::atomic<bool> scopeFrozen { false };
 
     // Input signal min/max per LFO-phase bin (audio thread writes, UI reads).
@@ -127,19 +125,14 @@ public:
     std::atomic<float> trigLevel { 0.f };
     std::atomic<unsigned> trigHits { 0 };
     std::atomic<bool> trigMonitor { false };
-    // How late each kick was found, for the panel: the time between the kick's real start (looked up in the last 25 ms of the
-    // sidechain once it is found) and the moment the detector caught it. Latest, and the worst of the last eight; -1 = none yet.
-    // A Pre-duck at least this long (plus a little) keeps the whole start of the kick clear of the sound.
+    // How late kicks are found (ms after their real start): latest, and worst of the last eight; -1 = none yet
     std::atomic<float> trigLagLatestMs { -1.f }, trigLagWorstMs { -1.f };
-    // The Pre-duck that keeps the start of a kick clear, for a kick that is found `lagMs` late: that, plus 2.5 ms for the duck itself
-    // (with any Smooth above 0 the quick duck after a hit has a 0.3 ms time constant: 60 dB down takes 2.1 ms)
+    // The Pre-duck that keeps a kick's start clear: the lag plus 2.5 ms for the duck itself to reach -60 dB
     static float recommendedPreMs(float lagMs) { return juce::jlimit(0.f, 30.f, std::ceil((lagMs + 2.5f) * 10.f) / 10.f); }
     void resetTrigLag() { trigLagLatestMs.store(-1.f); trigLagWorstMs.store(-1.f); lagCount = 0; }
-    // True while the trigger's curve is waiting for the next kick (per curve: 0 = single, 1..3 = bands). The playhead then
-    // stands still instead of being extrapolated forward between audio blocks.
+    // The curve is waiting for the next hit (0 = single, 1..3 = bands): the playhead stands still
     std::atomic<bool> uiResting[4] = { false, false, false, false };
-    // Auto align (message thread): alignStart() records about a second of the sound and the sidechain while the DAW plays;
-    // when alignState() is alignReady, alignFinish() finds the delay and polarity that make them add up and sets them.
+    // Auto align (message thread): alignStart() records about 1 s; once alignReady, alignFinish() sets the result
     enum AlignState { alignIdle = 0, alignListening = 1, alignReady = 2 };
     static constexpr double alignSeconds = 1.0;
     void alignStart();
@@ -153,39 +146,29 @@ public:
     bool preAvailable() const { return (pTrig != nullptr && pTrig->load() > 0.5f) || midiTriggerOn() || adaptSamples() > 0; }
     bool midiTriggerOn() const { return pMidiTrig != nullptr && pMidiTrig->load() > 0.5f; }
     float kickPosition(int slot) const;
-    // How many sidechain slices have been recorded in a row at the current rate and offset, per curve slot
-    // (up to waveBins = one whole cycle): "curve from kick" must not read leftovers from an earlier setting
+    // Slices recorded in a row per curve slot; "curve from kick" must not read leftovers
     std::array<std::atomic<int>, 4> scFresh {};
-    // The sound being ducked in the cycles before the one on the scope: the loudest |sample| per slice, per curve slot, newest
-    // first; 0 where there is nothing. "Detailed" fits its curve to the loudest of these and the last cycle, because the next
-    // beats are rarely quite like the last one. Recorded only while the sidechain is (24 KB).
+    // Peaks of the ducked sound in earlier cycles, newest first, for "Detailed" (24 KB)
     static constexpr int olderCycles = 3;
     std::array<std::array<std::array<std::atomic<float>, waveBins>, olderCycles>, 4> olderSound {};
     // "Maximize" in Full Band (see Headroom.h): per slice, the cycle being recorded and the ones before it. 96 KB.
     std::array<std::array<std::atomic<float>, waveBins * headroom::values>, olderCycles + 1> headroomData {};
-    // Multiband: the sidechain signal split by a copy of the crossover, so each band can be compared with the same part of it.
+    // Multiband: the kick split like the audio. refreshBandKick() fills these on the message thread, filtering the
+    // raw kick with no delay or phase shift (ZeroPhase.h), so each band sits where the real kick is.
     std::array<std::array<std::atomic<float>, waveBins>, 3> bandScMin {}, bandScMax {};
-    // These are filled on the message thread by refreshBandKick(), from the raw kick the audio thread keeps: each band is filtered
-    // with no delay or phase shift (ZeroPhase.h), so it sits where the real kick is. The audio's filters are untouched.
-    // For the graph while the Kick FX panel is open: per curve slot and slice, what Spectral duck and Ring mod did to the sound.
-    // spectraShown: 0..1 of the full cut. ringLow / ringHigh: the lowest and highest gain Ring mod applied there.
+    // Kick FX panel open: what Spectral duck (0..1 of full cut) and Ring mod (lowest / highest gain) did per slice
     std::atomic<bool> effectPanelOpen { false };
     std::array<std::array<std::atomic<float>, waveBins>, 4> spectraShown {}, ringLow {}, ringHigh {};
     void clearEffectPictures();
     void refreshBandKick(int onlyBand = -1);   // -1: every band; the editor asks only for the one it draws
-    // ... and the sidechain signal unsplit, folded onto each band's cycle: the "whole kick" view in Multiband. Display only;
-    // Auto Curve and the overlap marker keep working from each band's own part. Always recorded alongside, so switching
-    // views also works on a held graph.
+    // The unsplit kick on each band's cycle (Multiband "whole kick" view, display only)
     std::array<std::array<std::atomic<float>, waveBins>, 3> fullScMin {}, fullScMax {};
     std::atomic<bool> showFullKick { true };    // Multiband: the kick as it really is (default), or only the band's filtered part; saved with the project
     std::atomic<bool> hideKick { false };       // the kick is not drawn at all, in either tab; saved with the project
     std::atomic<bool> hidePlayhead { false };   // the line sweeping across the graph is not drawn; saved with the project
-    // The plugin's finished output plus the sidechain signal, added sample by sample (both as mono) and folded onto each
-    // curve slot's cycle: where the two cancel, this is smaller than either. In Multiband that is the whole output and the
-    // whole kick, on the band's cycle. Display only; recorded while the window is open and a sidechain is connected.
+    // "Kick + output" view: finished output plus sidechain (mono), per curve slot. Display only.
     std::array<std::array<std::atomic<float>, waveBins>, 4> mixMin {}, mixMax {};
-    // ... and how strong each was in that slice: the mean square of the output, of the sidechain and of the two added.
-    // Where the sum is clearly weaker than the louder one alone, they are cancelling (see overlap::markCancel).
+    // Mean squares of output, sidechain and sum, to mark cancellation (overlap::markCancel)
     std::array<std::array<std::atomic<float>, waveBins>, 4> mixOutPower {}, mixKickPower {}, mixSumPower {};
     std::atomic<bool> showCombined { false };   // the "kick + output" view; saved with the project
     std::atomic<bool> showCancel { false };     // the red hatching where the two cancel; off until asked for; saved with the project
@@ -195,8 +178,7 @@ public:
     // Rough pitch of the input at each phase bin (0 = low ... 1 = high, on a log axis; -1 = not measured yet).
     // The single-tab scope uses it to colour the waveform like a rainbow.
     std::array<std::atomic<float>, waveBins> waveHue {};
-    // The OUTPUT level (-1..+1, input x the gain the plugin applies) at the last point of the cycle, for the newest 8 cycles: slot 0 = single tab, 1..3 = bands.
-    // Shown by the thin meter beside the curve: a bass note that is away from 0 there will click when the curve drops.
+    // Output level at the end of each of the last 8 cycles, for the click meter (slot 0 = single, 1..3 = bands)
     static constexpr int wrapHistory = 8;
     static constexpr float wrapWindow = 0.04f;   // the "end zone": the last 4% of the cycle, where the curve usually drops
     std::array<std::array<std::atomic<float>, wrapHistory>, 4> wrapVal {};              // output at the very last point
@@ -218,10 +200,9 @@ public:
     std::array<std::atomic<float>, specSize> specFifo {};
     std::atomic<int> specPos { 0 };
     std::array<std::atomic<float>, specSize> specFifoOut {};   // the same samples after the plugin: the output spectrum
-    // Peak meters (linear, 0..1+): input and output, with a fast fall (80 dB/s) applied here so the UI can just read them.
+    // Peak meters (linear), already falling at 80 dB/s
     std::atomic<float> meterIn { 0.f }, meterOut { 0.f };
-    // Counts the blocks with a peak above 0 dBFS. The window may look too rarely to catch a short one in the falling
-    // meter value, but it cannot miss a count that went up.
+    // Blocks that went over 0 dBFS: a count, so the UI cannot miss a short one
     std::atomic<unsigned> oversIn { 0 }, oversOut { 0 };
     static constexpr float overLevel = 1.00001f; // above 0 dBFS (the Hard clipper's exact 1.0 is not over)
     std::atomic<bool> showEndZone { false };   // the end-zone bar beside the end-of-cycle arrow (click the arrow meter to toggle); saved with the project
@@ -270,6 +251,7 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void setUpLinkedNames();
     void timerCallback() override { refreshParameterNames(); linkExpire(); updateLatency(); }
     // A probe or a correction that the companion stops renewing (deleted, switched off, crashed) lapses by itself.
     void linkExpire()
@@ -284,8 +266,7 @@ private:
     std::unique_ptr<juce::SharedResourcePointer<LiveLink::Hub>> linkHub;
     int namedState = 0; // the link settings the DAW was last told about; 0 = nothing linked
     void syncTable(int slot);
-    // audio thread: which graph was recorded during the last playback (0 = single, 1 = multiband); -1 = none, because
-    // the DAW hasn't played, or it played with the window closed. That graph is held while the DAW is stopped.
+    // Which graph the last playback recorded (0 = single, 1 = multiband, -1 = none); held while stopped
     int scopeRun = -1;
     bool scopeHold = false;
     // The cycle slice of every sample in the piece being processed, one list per LFO, so the finished output (known only
@@ -365,6 +346,8 @@ private:
         fresh.store(count, std::memory_order_relaxed);
     }
     struct HostInfo { double bpm = 120.0, ppq = 0.0; bool havePpq = false, playing = false; };
+    void recordForAlign(const juce::AudioBuffer<float>& main, const float* const* sc, int scChannels);
+    void applyRingMod(juce::AudioBuffer<float>& view, const float* const* sc, int scChannels);
     void processSingle(juce::AudioBuffer<float>& main, const HostInfo& host, const juce::MidiBuffer& midi, int midiOffset,
                        const float* const* scData, int scChannels);
     template <bool useDynamicEq> // two compiled copies, so the crossover path carries nothing of the other one
@@ -504,9 +487,7 @@ private:
     const float* trigSrc[2] = { nullptr, nullptr };   // what the trigger listens to in this piece of the block
     std::atomic<float>* pTrigPre = nullptr;
 
-    // Align delay: the sound is held back by up to 20 ms against the kick, while the curve keeps its own timing (no latency is
-    // reported: the point is to move the sound against the kick). Fractional only while the setting glides; settled, it is
-    // a plain whole-sample delay. At 0 and settled it does nothing at all.
+    // Align delay: holds the sound back up to 20 ms against the kick; the curve keeps its timing, no latency reported
     struct AlignDelay
     {
         std::vector<float> data[2];
@@ -552,14 +533,11 @@ private:
         if (drawSpectral) spectraTrace[(size_t) i] = spectra.strength();
     }
 
-    // Adaptive (adds 200 ms of latency while on): the audio runs 200 ms late, so at every kick the plugin can look at what the
-    // sound does in the next 180 ms, work out the delay and polarity that suit this kick and this note, and have them in place
-    // when the kick reaches the output. It works on the input (before the delays), and replaces the Delay setting while it
-    // has a measurement.
+    // Adaptive: the audio runs 200 ms late, so each kick's following 180 ms can be measured and the delay and
+    // polarity set before it reaches the output. Replaces the Delay setting once it has a measurement.
     std::atomic<float>* pAdaptive = nullptr;
     static constexpr double adaptLookahead = 0.2, adaptWindow = 0.18;   // seconds
-    int adaptSamples() const;
-   // the look-ahead as a delay in samples (0 = off; not in Linear phase, which is late already)
+    int adaptSamples() const;   // the look-ahead in samples (0 = off, or in Linear phase)
     int delayCap = 0;           // the longest the delay lines can hold
     TriggerDetector adaptDet;
     bool adaptWasOn = false;
@@ -595,26 +573,19 @@ private:
     std::atomic<float>* pOffset = nullptr;
     std::atomic<float>* pRetrigger = nullptr;
 
-    // Sidechain trigger: a kick in the sidechain starts the curve, which plays once and then waits (at full level) for the
-    // next one. Off by default. No delay of its own: a hit is found the sample the kick crosses the threshold. In the
-    // Linear phase type the sidechain arrives delayed with the audio, so the curve starts with the delayed kick.
+    // Sidechain / MIDI trigger: a hit starts the curve, which plays once and then rests at full level
     std::atomic<float> *pTrig = nullptr, *pTrigThresh = nullptr, *pTrigHold = nullptr;
     TriggerDetector trigDet;
     bool trigWasOn = false, trigScWasOn = false, trigUsesSc = false;
-    // MIDI trigger: every note-on starts the curve (once, like a kick). The block's note-on positions are collected once,
-    // from the raw bytes (getMessage() would allocate for long messages on the audio thread); more than this many in one block are ignored.
+    // MIDI note-on positions for this block, read from the raw bytes (getMessage() can allocate)
     std::atomic<float>* pMidiTrig = nullptr;
     static constexpr int maxNoteOns = 512;
     int noteOnAt[maxNoteOns] = {};
     int noteOnCount = 0;
     int noteBlockSize = 0;   // the size of the block the positions were relative to last time
     void collectNoteOns(const juce::MidiBuffer& midi, int numSamples, int delay);
-    // The first note-on at or after `from` that is before `to`, advancing `cursor`; -1 when there is none.
-    int noteOnFrom(int& cursor, int from, int to) const
-    {
-        while (cursor < noteOnCount && noteOnAt[cursor] < from) ++cursor;
-        return cursor < noteOnCount && noteOnAt[cursor] < to ? noteOnAt[cursor] : -1;
-    }
+    struct NoteCursor { int pieceStart, pieceEnd, next = 0; };   // where one piece of the block has got to in noteOnAt
+    bool triggerHit(int i, int scChannels, NoteCursor& notes);
     double trigPos[4] = { 1.0, 1.0, 1.0, 1.0 };   // how far through its cycle each curve is since the last hit: 0..1, 1 = waiting
     int trigFast[4] = { 0, 0, 0, 0 };             // samples left of the quick start after a hit (the duck must not be slowed by declick)
     bool trigBegin(int scChannels);                 // once per piece: is the trigger working now? (also sets its parameters)
@@ -634,9 +605,9 @@ private:
     double freePhase = 0.0;
     float smoothedGain = 1.f;
     int lastWaveBin = -1;
-    // zero-crossing pitch tracker for the rainbow scope
     float endLo = 1e9f, endHi = -1e9f, lastOut = 0.f;                       // end-zone tracking (single tab)
     float bandEndLo[3] = { 1e9f, 1e9f, 1e9f }, bandEndHi[3] = { -1e9f, -1e9f, -1e9f }, bandLastOut[3] = {};
+    // zero-crossing pitch tracker and band energies for the rainbow scope
     float zcrSmooth = 0.f, zcrCoef = 0.f, zcEnv = 0.f;
     float lp150 = 0.f, lp1500 = 0.f, eLow = 0.f, eHigh = 0.f, c150 = 0.f, c1500 = 0.f, eCoef = 0.f;
     int zcState = 0;

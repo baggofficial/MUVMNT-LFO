@@ -12,7 +12,7 @@ public:
     static constexpr int width = 272, height = 170;
 
     AlignPanel(FreeLfoProcessor& p, juce::LookAndFeel& laf)
-        : proc(p), autoKey("Auto align", 0.f, false), delay(p, "alignMs", false, false), adaptiveKey("Adaptive (adds 200 ms)", 0.f, false)
+        : proc(p), autoKey("Auto align", 0.f, false), delay(p, "alignMs", false), adaptiveKey("Adaptive (adds 200 ms)", 0.f, false)
     {
         setLookAndFeel(&laf);
         setSize(width, height);
@@ -23,10 +23,7 @@ public:
         adaptiveKey.setTooltip("Re-measures the delay and polarity at every kick, so the alignment follows the bass as it changes note. "
                                "The audio runs 200 ms late so it can look ahead (your DAW is told). Not used in Linear phase.");
         adaptiveKey.onClick = [this] {
-            if (auto* prm = proc.apvts.getParameter("adaptive"))
-            {
-                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.f : 1.f); prm->endChangeGesture();
-            }
+            params::toggle(proc.apvts.getParameter("adaptive"));
         };
         autoKey.onClick = [this] {
             if (proc.alignState() == FreeLfoProcessor::alignListening) return;
@@ -63,12 +60,12 @@ public:
             g.setColour(theme::text);
             g.drawText(value, area, juce::Justification::centredRight);
         };
-        const float ms = proc.apvts.getRawParameterValue("alignMs")->load();
+        const float ms = proc.value("alignMs");
         label(delayCaption, "DELAY", delayReplaced() ? juce::String("set by Adaptive") : ms < 0.005f ? juce::String("off") : juce::String(ms, 2) + " ms");
-        const bool reversed = proc.apvts.getRawParameterValue("polarity")->load() > 0.5f;
+        const bool reversed = proc.isOn("polarity");
         juce::String note = message;
-        const bool adaptive = proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f;
-        const bool linear = proc.apvts.getRawParameterValue("mb")->load() > 0.5f && juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == 2;
+        const bool adaptive = proc.isOn("adaptive");
+        const bool linear = proc.isOn("mb") && juce::roundToInt(proc.value("mbEngine")) == 2;
         if (note.isEmpty())
             note = adaptive ? (linear ? "Adaptive is not used in Linear phase (it is late already)."
                                       : proc.adaptReadMs.load(std::memory_order_relaxed) < 0.f
@@ -86,8 +83,8 @@ private:
     // Adaptive has a measurement in force: the Delay setting is not what is being applied
     bool delayReplaced() const
     {
-        return proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f && proc.adaptReadMs.load(std::memory_order_relaxed) >= 0.f
-               && ! (proc.apvts.getRawParameterValue("mb")->load() > 0.5f && juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == 2);
+        return proc.isOn("adaptive") && proc.adaptReadMs.load(std::memory_order_relaxed) >= 0.f
+               && ! (proc.isOn("mb") && juce::roundToInt(proc.value("mbEngine")) == 2);
     }
 
     void timerCallback() override
@@ -109,7 +106,7 @@ private:
             autoKey.setLit(false);
             message = "Heard nothing: press play with the kick and the sound, then try again.";
         }
-        adaptiveKey.setLit(proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
+        adaptiveKey.setLit(proc.isOn("adaptive"));
         delay.setEnabled(! delayReplaced());
         delay.setAlpha(delayReplaced() ? 0.4f : 1.f);
         delay.repaint();

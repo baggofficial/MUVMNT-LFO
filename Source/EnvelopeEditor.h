@@ -48,7 +48,7 @@ public:
     // on the drawn lines. The vertical lines follow the horizontal ones at about half the count.
     int gridX() const
     {
-        const int index = juce::jlimit(0, (int) FreeLfoProcessor::gridStops.size() - 1, (int) proc.apvts.getRawParameterValue("gridDiv")->load());
+        const int index = juce::jlimit(0, (int) FreeLfoProcessor::gridStops.size() - 1, (int) proc.value("gridDiv"));
         return FreeLfoProcessor::gridStops[(size_t) index];
     }
     int gridY() const { return juce::jmax(2, gridX() / 2); }
@@ -99,7 +99,7 @@ private:
     juce::Point<float> toScreen(float x, float y) const;
     juce::Point<float> toNorm(juce::Point<float> p) const;
     int hitPoint(juce::Point<float> p) const;
-    bool bezierMode() const { return proc.apvts.getRawParameterValue("bezier")->load() > 0.5f; }
+    bool bezierMode() const { return proc.isOn("bezier"); }
     int hitSegment(juce::Point<float> p) const; // simple mode: segment whose single handle is under p, or -1
     // (point, kind) of the Bezier handle under p (kind 1 = in, 2 = out), or (-1, 0)
     // zero-length handles sit on their point and only intercept a click when pullZero (Alt) is held

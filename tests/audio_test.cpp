@@ -1322,6 +1322,26 @@ static void testMidiTrigger()
         check(maxDiff(a, b) < 1e-4f, "Linear phase: block size does not change a MIDI-triggered curve");
         check(first > 9000 + 1000, "Linear phase: the curve starts with the delayed audio, not the note", fmt("first dip at %zu", first));
     }
+    {
+        // A note in the very first block, before any audio has gone through: it must be delayed like any other
+        Mode lin { "Linear phase", false, true, 2.f };
+        const auto a = renderWith(lin, 512, { on(0) }, 20000);
+        const auto none = renderWith(lin, 512, {}, 20000);
+        float low = 2.f;
+        size_t lowAt = 0;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (none[i] > 0.9f && a[i] / none[i] < low) { low = a[i] / none[i]; lowAt = i; }
+        check(lowAt > 3000, "Linear phase: a note in the first block is delayed with the audio", fmt("lowest point at %zu", lowAt));
+
+        // A delayed note that is still waiting when the DAW restarts the audio must not fire afterwards
+        auto r = rigFor(lin);
+        r->render(dc(1024, 1.f), std::vector<int> { 512 }, {}, [](juce::MidiBuffer& mb, int block) {
+            if (block == 1) mb.addEvent(juce::MidiMessage::noteOn(1, 36, (juce::uint8) 100), 400);
+        });
+        r->p.prepareToPlay(48000.0, 4096);
+        const auto after = r->render(dc(20000, 1.f), std::vector<int> { 512 })[0];
+        check(maxDiff(after, none) < 1e-4f, "a waiting note is forgotten when playback is prepared again", fmt("largest difference %.3f", maxDiff(after, none)));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

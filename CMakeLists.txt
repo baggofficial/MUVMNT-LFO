@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FreeLfoTool VERSION 0.1.12)
+project(FreeLfoTool VERSION 0.1.13)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,12 +44,19 @@ juce_add_binary_data(FreeLfoFonts HEADER_NAME "FreeLfoFontData.h" NAMESPACE Free
             Assets/Fonts/IBMPlexSansCondensed-Regular.ttf Assets/Fonts/IBMPlexSansCondensed-SemiBold.ttf)
 set_target_properties(FreeLfoFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_sources(FreeLfoTool PRIVATE
+set(FREELFO_SOURCES
     Source/PluginProcessor.cpp
+    Source/ProcessorParameters.cpp
+    Source/ProcessorState.cpp
+    Source/ProcessorRecording.cpp
+    Source/ProcessorTrigger.cpp
+    Source/ProcessorAlign.cpp
+    Source/ProcessorRender.cpp
     Source/PluginEditor.cpp
     Source/EnvelopeEditor.cpp
     Source/MultibandPanel.cpp
     Source/PresetMenu.cpp)
+target_sources(FreeLfoTool PRIVATE ${FREELFO_SOURCES})
 
 target_compile_definitions(FreeLfoTool PUBLIC
     JUCE_WEB_BROWSER=0
@@ -63,66 +70,23 @@ target_link_libraries(FreeLfoTool
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-# Optional CPU benchmark (not built by default):  cmake -B build -DFREELFO_BENCH=ON
-option(FREELFO_BENCH "Build the audio-thread CPU benchmark" OFF)
+# The test programs and the CPU benchmark (not built by default):  cmake -B build -DFREELFO_BENCH=ON
+option(FREELFO_BENCH "Build the test programs and the CPU benchmark" OFF)
 if(FREELFO_BENCH)
-    juce_add_console_app(LfoBench PRODUCT_NAME "LfoBench")
-    target_sources(LfoBench PRIVATE
-        tests/bench.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-        Source/EnvelopeEditor.cpp
-        Source/MultibandPanel.cpp
-    Source/PresetMenu.cpp)
-    target_link_libraries(LfoBench PRIVATE
-        FreeLfoFonts
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags)
-    target_compile_definitions(LfoBench PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    # Each one is its own main() plus the whole plugin. Extra arguments are added to the compile definitions.
+    function(freelfo_test_app name main_file)
+        juce_add_console_app(${name} PRODUCT_NAME "${name}")
+        target_sources(${name} PRIVATE ${main_file} ${FREELFO_SOURCES})
+        target_link_libraries(${name} PRIVATE
+            FreeLfoFonts
+            juce::juce_audio_utils
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags)
+        target_compile_definitions(${name} PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 ${ARGN})
+    endfunction()
 
-    juce_add_console_app(LfoAudioTest PRODUCT_NAME "LfoAudioTest")
-    target_sources(LfoAudioTest PRIVATE
-        tests/audio_test.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-        Source/EnvelopeEditor.cpp
-        Source/MultibandPanel.cpp
-    Source/PresetMenu.cpp)
-    target_link_libraries(LfoAudioTest PRIVATE
-        FreeLfoFonts
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags)
-    target_compile_definitions(LfoAudioTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-
-    juce_add_console_app(LfoMonkey PRODUCT_NAME "LfoMonkey")
-    target_sources(LfoMonkey PRIVATE
-        tests/monkey.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-        Source/EnvelopeEditor.cpp
-        Source/MultibandPanel.cpp
-        Source/PresetMenu.cpp)
-    target_link_libraries(LfoMonkey PRIVATE
-        FreeLfoFonts
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags)
-    target_compile_definitions(LfoMonkey PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
-
-    juce_add_console_app(LfoSnap PRODUCT_NAME "LfoSnap")
-    target_sources(LfoSnap PRIVATE
-        tests/snapshot.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-        Source/EnvelopeEditor.cpp
-        Source/MultibandPanel.cpp
-    Source/PresetMenu.cpp)
-    target_link_libraries(LfoSnap PRIVATE
-        FreeLfoFonts
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags)
-    target_compile_definitions(LfoSnap PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+    freelfo_test_app(LfoBench tests/bench.cpp)
+    freelfo_test_app(LfoAudioTest tests/audio_test.cpp)
+    freelfo_test_app(LfoMonkey tests/monkey.cpp JUCE_MODAL_LOOPS_PERMITTED=1)
+    freelfo_test_app(LfoSnap tests/snapshot.cpp JUCE_MODAL_LOOPS_PERMITTED=1)
 endif()

@@ -97,7 +97,7 @@ private:
     std::unique_ptr<BA> retrigA, bezierA, dotA, tripA, bypassA;
     std::unique_ptr<SA> gridA;
 
-    bool multibandOn() const { return proc.apvts.getRawParameterValue("mb")->load() > 0.5f; }
+    bool multibandOn() const { return proc.isOn("mb"); }
     void bindRate();  // one knob: snaps to note values in Sync mode, free Hz otherwise
     void updateTab(); // show the Single or the Multiband tab
     void setMultiband(bool on);
@@ -105,9 +105,9 @@ private:
     {
         undoBtn.setEnabled(proc.canUndo());
         redoBtn.setEnabled(proc.canRedo());
-        triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f || proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
-        alignBtn.setLit(proc.apvts.getRawParameterValue("alignMs")->load() > 0.004f || proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f);
-        fxBtn.setLit(proc.apvts.getRawParameterValue("ringAmt")->load() > 0.0004f || proc.apvts.getRawParameterValue("spectraAmt")->load() > 0.0004f);
+        triggerBtn.setLit(proc.isOn("trigger") || proc.isOn("midiTrig"));
+        alignBtn.setLit(proc.value("alignMs") > 0.004f || proc.isOn("adaptive"));
+        fxBtn.setLit(proc.value("ringAmt") > 0.0004f || proc.value("spectraAmt") > 0.0004f);
         syncViewButtons();
         if (multibandOn() != shownMb) updateTab();
         else if (!shownMb) rate.updateText();   // cheap: only touches the label if the text really changed

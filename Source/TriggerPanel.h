@@ -63,8 +63,8 @@ private:
 class TriggerBar : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    TriggerBar(FreeLfoProcessor& p, const char* paramId, bool level, bool markerOnly)
-        : proc(p), param(p.apvts.getParameter(paramId)), showLevel(level), marker(markerOnly)
+    TriggerBar(FreeLfoProcessor& p, const char* paramId, bool level)
+        : proc(p), param(p.apvts.getParameter(paramId)), showLevel(level)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
@@ -91,7 +91,6 @@ public:
         const float x = b.getX() + b.getWidth() * at;
         g.setColour(theme::handle);
         g.fillRect(juce::Rectangle<float>(2.f, b.getHeight()).withCentre({ x, b.getCentreY() }).constrainedWithin(b));
-        (void) marker;
     }
 
     void mouseDown(const juce::MouseEvent& e) override { if (param != nullptr) { param->beginChangeGesture(); set(e); } }
@@ -99,8 +98,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override { if (param != nullptr) param->endChangeGesture(); }
     void mouseDoubleClick(const juce::MouseEvent&) override
     {
-        if (param == nullptr) return;
-        param->beginChangeGesture(); param->setValueNotifyingHost(param->getDefaultValue()); param->endChangeGesture();
+        params::reset(param);
     }
 
 private:
@@ -112,7 +110,7 @@ private:
     }
     FreeLfoProcessor& proc;
     juce::RangedAudioParameter* param;
-    bool showLevel, marker;
+    bool showLevel;
 };
 
 class TriggerPanel : public juce::Component, private juce::Timer
@@ -121,12 +119,11 @@ public:
     static constexpr int width = 272, height = 328;
 
     TriggerPanel(FreeLfoProcessor& p, juce::LookAndFeel& laf)
-        : proc(p), onKey("Sidechain trigger", 0.f, false), threshold(p, "trigThresh", true, false), hold(p, "trigHold", false, false),
-          pre(p, "trigPre", false, false), autoPre("Auto pre-duck", 0.f, false), fullKey("Full band", 0.f, false), midiKey("MIDI trigger", 0.f, false)
+        : proc(p), onKey("Sidechain trigger", 0.f, false), threshold(p, "trigThresh", true), hold(p, "trigHold", false),
+          pre(p, "trigPre", false), autoPre("Auto pre-duck", 0.f, false), fullKey("Full band", 0.f, false), midiKey("MIDI trigger", 0.f, false)
     {
         setLookAndFeel(&laf);
         setSize(width, height);
-        onParam = proc.apvts.getParameter("trigger");
         addAndMakeVisible(onKey);
         addAndMakeVisible(threshold);
         addAndMakeVisible(hold);
@@ -141,31 +138,16 @@ public:
         autoPre.onClick = [this] {
             const float worst = proc.trigLagWorstMs.load();
             if (worst < 0.f) return;
-            if (auto* prm = proc.apvts.getParameter("trigPre"))
-            {
-                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->convertTo0to1(FreeLfoProcessor::recommendedPreMs(worst))); prm->endChangeGesture();
-            }
+            params::set(proc.apvts.getParameter("trigPre"), FreeLfoProcessor::recommendedPreMs(worst));
         };
-        fullKey.onClick = [this] {
-            if (auto* prm = proc.apvts.getParameter("trigFull"))
-            {
-                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.f : 1.f); prm->endChangeGesture();
-            }
-        };        pre.setTooltip("Pre-duck: start the curve this long BEFORE the kick is heard, so the sound dips just before it. "
+        fullKey.onClick = [this] { params::toggle(proc.apvts.getParameter("trigFull")); };
+        pre.setTooltip("Pre-duck: start the curve this long BEFORE the kick is heard, so the sound dips just before it. "
                        "The audio is delayed by this much (your DAW is told, so other tracks stay in time). Free in Linear phase, and with Adaptive on (which also makes it work in Sync mode without the trigger).");
         midiKey.setTooltip("Every MIDI note-on starts the curve, in Sync, Hz and Multiband. It plays once, then waits for the next note. "
                            "Send the ghost notes (or the kick pattern) to this track's MIDI input. Works with or without the sidechain trigger; Pre-duck applies to both.");
-        midiKey.onClick = [this] {
-            if (auto* prm = proc.apvts.getParameter("midiTrig"))
-            {
-                prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.f : 1.f); prm->endChangeGesture();
-            }
-        };
+        midiKey.onClick = [this] { params::toggle(proc.apvts.getParameter("midiTrig")); };
         onKey.setTooltip("A kick in the sidechain starts the curve. It plays once, then waits for the next kick.");
-        onKey.onClick = [this] {
-            if (onParam == nullptr) return;
-            onParam->beginChangeGesture(); onParam->setValueNotifyingHost(onParam->getValue() > 0.5f ? 0.f : 1.f); onParam->endChangeGesture();
-        };
+        onKey.onClick = [this] { params::toggle(proc.apvts.getParameter("trigger")); };
         proc.trigMonitor.store(true);
         startTimerHz(30);
         timerCallback();
@@ -212,9 +194,9 @@ public:
             g.setColour(theme::text);
             g.drawText(value, area, juce::Justification::centredRight);
         };
-        label(thresholdCaption, "THRESHOLD", juce::String(proc.apvts.getRawParameterValue("trigThresh")->load(), 1) + " dB");
-        label(holdCaption, "HOLD-OFF", juce::String(juce::roundToInt(proc.apvts.getRawParameterValue("trigHold")->load())) + " ms");
-        const float preMs = proc.apvts.getRawParameterValue("trigPre")->load();
+        label(thresholdCaption, "THRESHOLD", juce::String(proc.value("trigThresh"), 1) + " dB");
+        label(holdCaption, "HOLD-OFF", juce::String(juce::roundToInt(proc.value("trigHold"))) + " ms");
+        const float preMs = proc.value("trigPre");
         label(preCaption, "PRE-DUCK", preMs < 0.05f ? juce::String("off") : juce::String(preMs, 1) + " ms");
 
         if (flash > 0.f) { g.setColour(theme::lit.withAlpha(0.4f * flash)); g.fillRect(hitLamp.expanded(3.f)); }
@@ -229,7 +211,7 @@ public:
             else
             {
                 const float need = FreeLfoProcessor::recommendedPreMs(worst);
-                const float have = proc.apvts.getRawParameterValue("trigPre")->load();
+                const float have = proc.value("trigPre");
                 short_ = have + 0.05f < need;
                 text = "Kicks are found up to " + juce::String(worst, 2) + " ms after they start. "
                        + (short_ ? "Pre-duck " + juce::String(need, 1) + " ms or more keeps the whole start of the kick clear."
@@ -240,11 +222,11 @@ public:
         }
         g.setFont(fonts::cond(13.f));
         const bool connected = proc.sidechainActive.load(std::memory_order_relaxed);
-        const bool scTrig = proc.apvts.getRawParameterValue("trigger")->load() > 0.5f;
-        const bool midiTrig = proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f;
+        const bool scTrig = proc.isOn("trigger");
+        const bool midiTrig = proc.isOn("midiTrig");
         const bool on = scTrig || midiTrig;
-        const bool adaptive = proc.apvts.getRawParameterValue("adaptive")->load() > 0.5f;
-        const bool linear = proc.apvts.getRawParameterValue("mb")->load() > 0.5f && juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == 2;
+        const bool adaptive = proc.isOn("adaptive");
+        const bool linear = proc.isOn("mb") && juce::roundToInt(proc.value("mbEngine")) == 2;
         juce::String note = midiTrig && scTrig ? "Each kick and each MIDI note starts the curve; it plays once."
                           : midiTrig ? "Each MIDI note starts the curve; it plays once."
                           : scTrig ? "Each kick starts the curve; it plays once." : "Off. Set the threshold against your kick, then switch on.";
@@ -260,9 +242,9 @@ public:
 private:
     void timerCallback() override
     {
-        onKey.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f);
-        midiKey.setLit(proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
-        fullKey.setLit(proc.apvts.getRawParameterValue("trigFull")->load() > 0.5f);
+        onKey.setLit(proc.isOn("trigger"));
+        midiKey.setLit(proc.isOn("midiTrig"));
+        fullKey.setLit(proc.isOn("trigFull"));
         const auto hits = proc.trigHits.load(std::memory_order_relaxed);
         if (hits != seenHits) { seenHits = hits; flash = 1.f; }
         else if (flash > 0.f) flash = flash > 0.12f ? flash - 0.12f : 0.f;
@@ -276,7 +258,6 @@ private:
     TriggerKey onKey;
     TriggerBar threshold, hold, pre;
     TriggerKey autoPre, fullKey, midiKey;
-    juce::RangedAudioParameter* onParam = nullptr;
     juce::Rectangle<int> thresholdCaption, holdCaption, preCaption, lagRow, statusRow;
     juce::Rectangle<float> hitLamp;
     float flash = 0.f;

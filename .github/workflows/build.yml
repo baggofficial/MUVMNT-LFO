@@ -38,6 +38,8 @@ jobs:
         run: |
           clang++ -std=c++17 tests/envelope_test.cpp -o envtest && ./envtest
           clang++ -std=c++17 tests/crossover_test.cpp -o xotest && ./xotest
+      - name: Live Sync companion test (also checks the device matches its source)
+        run: node tests/live_sync_test.js
       # One build for Apple Silicon and Intel. Without a deployment target it would only run on the runner's own macOS or newer.
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFREELFO_BENCH=ON "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0

@@ -20,19 +20,27 @@ static juce::PropertiesFile::Options uiPrefsOptions()
 
 static constexpr bool defaultDark = true; // graphite is the default look
 
-static bool loadDarkPreference()
-{
-    if (!usePrefs()) return defaultDark;
-    juce::PropertiesFile f(uiPrefsOptions());
-    return f.getBoolValue("darkTheme", defaultDark); // a new key: choices saved while light was the default are not carried over
-}
-
 // Width a switch with a text label needs (the label sits left of the switch, see PaperLookAndFeel::drawToggleButton)
 static int toggleWidth(const juce::String& text)
 {
     juce::GlyphArrangement ga;
     ga.addLineOfText(fonts::condBold(14.f), text, 0.f, 0.f);
     return (int) std::ceil(ga.getBoundingBox(0, -1, true).getWidth()) + 9 + 7 + 4;   // lamp, gap, name (see drawToggleButton)
+}
+
+static bool loadFlag(const char* key, bool fallback)
+{
+    if (!usePrefs()) return fallback;
+    juce::PropertiesFile f(uiPrefsOptions());
+    return f.getBoolValue(key, fallback);
+}
+
+static void savePreference(const char* key, const juce::var& value)
+{
+    if (!usePrefs()) return;
+    juce::PropertiesFile f(uiPrefsOptions());
+    f.setValue(key, value);
+    f.saveIfNeeded();
 }
 
 static juce::Point<int> loadSizePreference()
@@ -42,42 +50,10 @@ static juce::Point<int> loadSizePreference()
     return { juce::jlimit(880, 2000, f.getIntValue("width", 960)), juce::jlimit(500, 1300, f.getIntValue("height", 610)) };
 }
 
-static void saveSizePreference(int w, int h)
-{
-    if (!usePrefs()) return;
-    juce::PropertiesFile f(uiPrefsOptions());
-    f.setValue("width", w);
-    f.setValue("height", h);
-    f.saveIfNeeded();
-}
-
-static bool loadThirtyFpsPreference()
-{
-    if (!usePrefs()) return false; // 60 is the default
-    juce::PropertiesFile f(uiPrefsOptions());
-    return f.getBoolValue("fps30", false);
-}
-
-static void saveThirtyFpsPreference(bool thirty)
-{
-    if (!usePrefs()) return;
-    juce::PropertiesFile f(uiPrefsOptions());
-    f.setValue("fps30", thirty);
-    f.saveIfNeeded();
-}
-
-static void saveDarkPreference(bool dark)
-{
-    if (!usePrefs()) return;
-    juce::PropertiesFile f(uiPrefsOptions());
-    f.setValue("darkTheme", dark);
-    f.saveIfNeeded();
-}
-
 FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     : AudioProcessorEditor(&p), proc(p), curve(p, 0), mbPanel(p)
 {
-    theme::setDark(loadDarkPreference());
+    theme::setDark(loadFlag("darkTheme", defaultDark));
     laf.applyColours();
     setLookAndFeel(&laf);
     proc.editorOpen.store(true);
@@ -180,7 +156,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     addAndMakeVisible(themeBtn);
     addAndMakeVisible(fpsBtn);
     fpsBtn.onClick = [this] { setFrameRate(thirtyFps ? 60 : 30); };
-    setFrameRate(loadThirtyFpsPreference() ? 30 : 60, false);
+    setFrameRate(loadFlag("fps30", false) ? 30 : 60, false);
     setWantsKeyboardFocus(true);
     addAndMakeVisible(presetBtn);
     presetBtn.onClick = [this] {
@@ -192,7 +168,7 @@ FreeLfoEditor::FreeLfoEditor(FreeLfoProcessor& p)
     };
     addAndMakeVisible(triggerBtn);
     triggerBtn.setTooltip("Sidechain trigger: a kick in the sidechain starts the curve");
-    triggerBtn.setLit(proc.apvts.getRawParameterValue("trigger")->load() > 0.5f || proc.apvts.getRawParameterValue("midiTrig")->load() > 0.5f);
+    triggerBtn.setLit(proc.isOn("trigger") || proc.isOn("midiTrig"));
     triggerBtn.onClick = [this] {
         if (triggerPopup != nullptr) { triggerPopup.reset(); return; }
         juce::Component::SafePointer<FreeLfoEditor> safe(this);
@@ -291,7 +267,7 @@ void FreeLfoEditor::setFrameRate(int framesPerSecond, bool persist)
 {
     thirtyFps = framesPerSecond <= 30;
     fpsBtn.setShown(frameRate());
-    if (persist) saveThirtyFpsPreference(thirtyFps);
+    if (persist) savePreference("fps30", thirtyFps);
 }
 
 void FreeLfoEditor::setDarkMode(bool dark, bool persist)
@@ -299,7 +275,7 @@ void FreeLfoEditor::setDarkMode(bool dark, bool persist)
     theme::setDark(dark);
     laf.applyColours();
     reset.setColour(juce::TextButton::textColourOffId, theme::sub);
-    if (persist) saveDarkPreference(dark);
+    if (persist) savePreference("darkTheme", dark);
     sendLookAndFeelChange(); // every child re-reads the theme colours
     repaint();
 }
@@ -347,9 +323,7 @@ void FreeLfoEditor::setMultiband(bool on)
 {
     if (auto* prm = proc.apvts.getParameter("mb"))
     {
-        prm->beginChangeGesture();
-        prm->setValueNotifyingHost(on ? 1.f : 0.f);
-        prm->endChangeGesture();
+        params::setNormalised(prm, on ? 1.f : 0.f);
     }
     updateTab();
 }
@@ -416,7 +390,7 @@ void FreeLfoEditor::paint(juce::Graphics& g)
 
 FreeLfoEditor::~FreeLfoEditor()
 {
-    saveSizePreference(getWidth(), getHeight());   // remembered for next time
+    { savePreference("width", getWidth()); savePreference("height", getHeight()); }   // remembered for next time
     stopTimer();
     proc.editorOpen.store(false);
     setLookAndFeel(nullptr);

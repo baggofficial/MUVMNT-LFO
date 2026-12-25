@@ -30,18 +30,18 @@ BandStrip::BandStrip(FreeLfoProcessor& p) : proc(p) {}
 
 double BandStrip::splitHz(int split) const
 {
-    const double lo = proc.apvts.getRawParameterValue("xLow")->load();
-    if (split == 1) return proc.apvts.getRawParameterValue("xHigh")->load();
+    const double lo = proc.value("xLow");
+    if (split == 1) return proc.value("xHigh");
     return threeBands() ? juce::jmin(1000.0, lo) : lo;   // matches the audio: with 3 bands the low split tops out at 1 kHz
 }
 
-bool BandStrip::dynamicEq() const { return juce::roundToInt(proc.apvts.getRawParameterValue("mbEngine")->load()) == FreeLfoProcessor::engineDynamicEq; }
+bool BandStrip::dynamicEq() const { return juce::roundToInt(proc.value("mbEngine")) == FreeLfoProcessor::engineDynamicEq; }
 
-bool BandStrip::threeBands() const { return proc.apvts.getRawParameterValue("mbBands")->load() > 0.5f; }
+bool BandStrip::threeBands() const { return proc.isOn("mbBands"); }
 
 int BandStrip::signature() const
 {
-    const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    const auto v = [this](const char* id) { return proc.value(id); };
     return (int) (v("xLow") * 3.f + v("xHigh") * 7.f + v("mbBands") * 100003.f
                   + (v("soloL") + v("soloM") * 2.f + v("soloH") * 4.f) * 7919.f
                   + v("mbEngine") * 500009.f + v("slopeLow") * 1009.f + v("slopeHigh") * 2003.f + (float) theme::version * 31337.f
@@ -174,7 +174,7 @@ double BandStrip::xToFreq(float x) const
 std::array<BandStrip::Region, 3> BandStrip::regions(int& count) const
 {
     const float lo = freqToX(splitHz(0));
-    const float hi = freqToX(proc.apvts.getRawParameterValue("xHigh")->load());
+    const float hi = freqToX(proc.value("xHigh"));
     const float x0 = freqToX(minHz), x1 = freqToX(maxHz);
     if (threeBands()) { count = 3; return { Region { 0, x0, lo }, Region { 1, lo, hi }, Region { 2, hi, x1 } }; }
     count = 2;
@@ -275,7 +275,7 @@ juce::String BandStrip::volumeText(float db)
 // Each band's real filter response (the actual crossover or Dynamic EQ maths), moved up or down by its volume
 std::function<double(int, double)> BandStrip::response() const
 {
-    const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    const auto v = [this](const char* id) { return proc.value(id); };
     const double sr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 48000.0;
     const bool three = threeBands(), dyn = dynamicEq();
     const double f1 = splitHz(0), f2 = juce::jmax((double) v("xHigh"), f1 * 1.2);
@@ -334,9 +334,7 @@ void BandStrip::resetVolume(int band)
 {
     if (auto* p = volumeParam(band))
     {
-        p->beginChangeGesture();
-        p->setValueNotifyingHost(p->getDefaultValue());
-        p->endChangeGesture();
+        params::reset(p);
     }
     repaint();
 }
@@ -371,7 +369,7 @@ juce::PopupMenu BandStrip::slopeMenu(int current)
 void BandStrip::openSlopeMenu(int split)
 {
     const char* id = split == 0 ? "slopeLow" : "slopeHigh";
-    auto menu = slopeMenu(juce::roundToInt(proc.apvts.getRawParameterValue(id)->load()));
+    auto menu = slopeMenu(juce::roundToInt(proc.value(id)));
     menu.setLookAndFeel(&getLookAndFeel()); // a menu is its own window: without this it gets JUCE's stock grey one
 
     const double hz = splitHz(split);
@@ -391,7 +389,7 @@ void BandStrip::paint(juce::Graphics& g)
 
     int count = 0;
     const auto regs = regions(count);
-    const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    const auto v = [this](const char* id) { return proc.value(id); };
     const float h = (float) getHeight();
     float plotTop, plotBottom;
     plotArea(plotTop, plotBottom);
@@ -588,7 +586,7 @@ void BandStrip::mouseDown(const juce::MouseEvent& e)
         {
             // each band has its own solo switch, so several can be on at once
             const juce::String id = juce::String("solo") + FreeLfoProcessor::bandSuffix(regs[(size_t) i].band);
-            const bool on = proc.apvts.getRawParameterValue(id)->load() > 0.5f;
+            const bool on = proc.isOn(id);
             setParam(proc.apvts, id.toRawUTF8(), on ? 0.f : 1.f);
             repaint();
             return;
@@ -642,7 +640,7 @@ void BandStrip::mouseDrag(const juce::MouseEvent& e)
     double hz = xToFreq(e.position.x + splitGrabOffset);
     if (dragHandle == 0)
     {
-        const double hi = proc.apvts.getRawParameterValue("xHigh")->load();
+        const double hi = proc.value("xHigh");
         hz = juce::jlimit(40.0, threeBands() ? juce::jmin(1000.0, hi / 1.2) : 12000.0, hz);
         setParam(proc.apvts, "xLow", (float) hz);
     }
@@ -713,7 +711,7 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
 
     addAndMakeVisible(modeBox);
     modeBox.onUserSwitch = [this](bool toHz) {   // the band the Rate knob is showing (the shared one while linked)
-        const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+        const auto v = [this](const char* id) { return proc.value(id); };
         const bool three = v("mbBands") > 0.5f;
         proc.matchRateForModeSwitch(FreeLfoProcessor::bandSuffix(v("mbLink") > 0.5f ? (three ? 1 : 0) : selected), toHz);
     };
@@ -776,20 +774,18 @@ MultibandPanel::MultibandPanel(FreeLfoProcessor& p) : proc(p), strip(p), curve(p
 
 void MultibandPanel::copyToLinkSource(const char* base, const char*)
 {
-    const bool three = proc.apvts.getRawParameterValue("mbBands")->load() > 0.5f;
+    const bool three = proc.isOn("mbBands");
     const int src = three ? 1 : 0;
     if (selected == src) return;
     auto* from = proc.apvts.getParameter(juce::String(base) + FreeLfoProcessor::bandSuffix(selected));
     auto* to = proc.apvts.getParameter(juce::String(base) + FreeLfoProcessor::bandSuffix(src));
     if (from == nullptr || to == nullptr) return;
-    to->beginChangeGesture();
-    to->setValueNotifyingHost(from->getValue());
-    to->endChangeGesture();
+    params::setNormalised(to, from->getValue());
 }
 
 int MultibandPanel::signature() const
 {
-    const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    const auto v = [this](const char* id) { return proc.value(id); };
     const bool three = v("mbBands") > 0.5f, link = v("mbLink") > 0.5f;
     const int eff = link ? (three ? 1 : 0) : selected;
     const juce::String es = FreeLfoProcessor::bandSuffix(eff);
@@ -811,7 +807,7 @@ void MultibandPanel::selectBand(int band)
 
 void MultibandPanel::rebind()
 {
-    const auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
+    const auto v = [this](const char* id) { return proc.value(id); };
     const bool three = v("mbBands") > 0.5f, link = v("mbLink") > 0.5f;
     if (!three && selected == 1) selected = 0; // there is no mid band in 2-band mode
 
@@ -821,7 +817,7 @@ void MultibandPanel::rebind()
     rateA.reset(); modeA.reset(); depthA.reset(); smoothA.reset(); offsetA.reset(); dotA.reset(); tripA.reset();
 
     modeA = std::make_unique<CA>(proc.apvts, "mode" + es, modeBox);
-    const bool syncMode = proc.apvts.getRawParameterValue("mode" + es)->load() < 0.5f;
+    const bool syncMode = proc.value("mode" + es) < 0.5f;
     rate.hostParam = proc.apvts.getParameter((syncMode ? "div" : "hz") + es);
     // NB: creating a SliderAttachment installs its own text functions, so ours go in AFTER it, or they are ignored
     if (syncMode)
